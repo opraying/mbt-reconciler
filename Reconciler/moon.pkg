@@ -1,0 +1,5 @@
+import {
+  "opraying/reactive/Reactive",
+}
+
+supported_targets = "native+js"

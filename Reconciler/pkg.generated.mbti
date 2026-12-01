@@ -1,0 +1,109 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/reconciler/Reconciler"
+
+import {
+  "moonbitlang/core/debug",
+  "opraying/reactive/Reactive",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct LiveTree[Node, Kind, Prop, Ev] {
+  // private fields
+}
+pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::dispatch_event(Self[Node, Kind, Prop, Ev], Node, String, Ev) -> Bool
+pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::dispose(Self[Node, Kind, Prop, Ev]) -> Unit
+pub fn[Node, Kind, Prop, Ev] LiveTree::evict_kept(Self[Node, Kind, Prop, Ev], String) -> Int32
+pub fn[Node, Kind, Prop : Eq, Ev] LiveTree::flush_patches(Self[Node, Kind, Prop, Ev]) -> Int32
+pub fn[Node, Kind, Prop, Ev] LiveTree::focus_order(Self[Node, Kind, Prop, Ev]) -> Array[Node]
+pub fn[Node, Kind, Prop, Ev] LiveTree::focused(Self[Node, Kind, Prop, Ev]) -> Node?
+pub fn[Node, Kind, Prop, Ev] LiveTree::has_pending_patches(Self[Node, Kind, Prop, Ev]) -> Bool
+pub fn[Node, Kind, Prop, Ev] LiveTree::kept_count(Self[Node, Kind, Prop, Ev]) -> Int32
+pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(Node, ReconcilerHost[Node, Kind, Prop, Ev], SpecNode[Node, Kind, Prop, Ev], graph? : @Reactive.Graph, auto_flush? : Bool) -> Self[Node, Kind, Prop, Ev]
+pub fn[Node, Kind, Prop, Ev] LiveTree::node_by_ref(Self[Node, Kind, Prop, Ev], String) -> Node?
+pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::notify_controlled_change(Self[Node, Kind, Prop, Ev], Node, String, Prop, () -> Unit) -> Unit
+pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::reconcile(Self[Node, Kind, Prop, Ev], SpecNode[Node, Kind, Prop, Ev]) -> Unit
+pub fn[Node, Kind, Prop, Ev] LiveTree::root_node(Self[Node, Kind, Prop, Ev]) -> Node?
+pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::row_position(Self[Node, Kind, Prop, Ev], Node) -> RowPosition?
+pub fn[Node, Kind, Prop, Ev] LiveTree::set_focused(Self[Node, Kind, Prop, Ev], Node?) -> Unit
+pub fn[Node, Kind, Prop, Ev] LiveTree::stats(Self[Node, Kind, Prop, Ev]) -> TreeStats
+
+pub struct MockHost[Kind, Prop, Ev] {
+  // private fields
+}
+pub fn[Kind, Prop, Ev] MockHost::alloc_container(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::blurred_ids(Self[Kind, Prop, Ev]) -> Array[Int32]
+pub fn[Kind, Prop, Ev] MockHost::children_of(Self[Kind, Prop, Ev], Int32) -> Array[Int32]
+pub fn[Kind, Prop, Ev] MockHost::commits(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::destroyed_ids(Self[Kind, Prop, Ev]) -> Array[Int32]
+pub fn[Kind, Prop, Ev] MockHost::event_binds(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::kind_of(Self[Kind, Prop, Ev], Int32) -> Kind?
+pub fn[Kind, Prop, Ev] MockHost::live_node_count(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::moves(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::new() -> Self[Kind, Prop, Ev]
+pub fn[Kind, Prop, Ev] MockHost::prop_of(Self[Kind, Prop, Ev], Int32, String) -> Prop?
+pub fn[Kind, Prop, Ev] MockHost::prop_removals(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::prop_writes(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::reset_counters(Self[Kind, Prop, Ev]) -> Unit
+pub fn[Kind, Prop, Ev] MockHost::root_id(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::slot_of(Self[Kind, Prop, Ev], Int32) -> String?
+pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(Self[Kind, Prop, Ev], is_controlled_prop? : (Kind, String) -> Bool, is_virtual? : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool) -> ReconcilerHost[Int32, Kind, Prop, Ev]
+
+pub struct ReconcilerHost[Node, Kind, Prop, Ev] {
+  create : (Kind) -> Node
+  insert_before : (Node, Node, Node?) -> Unit
+  insert_slot : (Node, String, Node, Node?) -> Unit
+  remove : (Node, Node) -> Unit
+  destroy : (Node) -> Unit
+  set_prop : (Node, String, Prop) -> Unit
+  remove_prop : (Node, String) -> Unit
+  set_events : (Node, ArrayView[(String, (Ev) -> Unit)]) -> Unit
+  blur : (Node) -> Unit
+  begin_commit : () -> Unit
+  end_commit : () -> Unit
+  is_controlled_prop : (Kind, String) -> Bool
+  is_virtual : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool
+  node_id : ((Node) -> Int32)?
+}
+pub fn[Node, Kind, Prop, Ev] ReconcilerHost::make(create~ : (Kind) -> Node, insert_before~ : (Node, Node, Node?) -> Unit, remove~ : (Node, Node) -> Unit, destroy~ : (Node) -> Unit, set_prop~ : (Node, String, Prop) -> Unit, remove_prop~ : (Node, String) -> Unit, insert_slot? : (Node, String, Node, Node?) -> Unit, set_events? : (Node, ArrayView[(String, (Ev) -> Unit)]) -> Unit, blur? : (Node) -> Unit, begin_commit? : () -> Unit, end_commit? : () -> Unit, is_controlled_prop? : (Kind, String) -> Bool, is_virtual? : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool, node_id? : (Node) -> Int32) -> Self[Node, Kind, Prop, Ev]
+
+pub struct RowPosition {
+  // private fields
+}
+pub fn RowPosition::count(Self) -> Int32
+pub fn RowPosition::index(Self) -> Int32
+
+pub struct SpecNode[Node, Kind, Prop, Ev] {
+  kind : Kind
+  key : String?
+  ref_name : String?
+  keep_alive : Bool
+  slot : String?
+  portal_target : Node?
+  tab_index : Int32?
+  on_mount : ((Node) -> (() -> Unit))?
+  props : Array[(String, Prop)]
+  dyn_props : Array[(String, () -> Prop?)]
+  events : Array[(String, (Ev) -> Unit)]
+  children : Array[SpecNode[Node, Kind, Prop, Ev]]
+}
+pub fn[Node, Kind, Prop, Ev] SpecNode::make(Kind, key? : String, ref_name? : String, keep_alive? : Bool, slot? : String, portal_target? : Node, tab_index? : Int32, on_mount? : (Node) -> () -> Unit, props? : ArrayView[(String, Prop)], dyn_props? : ArrayView[(String, () -> Prop?)], events? : ArrayView[(String, (Ev) -> Unit)], children? : ArrayView[Self[Node, Kind, Prop, Ev]]) -> Self[Node, Kind, Prop, Ev]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TreeStats {
+  total_live_nodes : Int32
+  materialized_nodes : Int32
+  virtual_nodes : Int32
+  kept_subtrees : Int32
+  active_refs : Int32
+  pending_patches : Int32
+  active_dyn_owners : Int32
+  active_pos_owners : Int32
+}
+
+// Type aliases
+
+// Traits
