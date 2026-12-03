@@ -3,7 +3,7 @@
 
 name = "opraying/reconciler"
 
-version = "0.1.0"
+version = "0.1.1"
 
 repository = "https://github.com/opraying/mbt-reconciler"
 
@@ -28,5 +28,5 @@ supported_targets = "native+js"
 description = "Host-agnostic zero-FFI retained-tree reconciler: LIS keyed diff, prop diff, per-node Reactive Owner bindings, controlled-widget guards, auto-blur on unmount, and container elision"
 
 import {
-  "opraying/reactive@0.1.0",
+  "opraying/reactive@0.1.2",
 }

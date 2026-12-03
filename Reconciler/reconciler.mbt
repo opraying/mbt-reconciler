@@ -22,6 +22,7 @@ priv struct LiveNode[Node, Kind, Prop, Ev] {
   mut position : RowPosition?
   mut row_index : Int32
   mut sibling_count : Int32
+  mut pending_patch_idx : Map[String, Int32]?
   mut parked : Bool
   mut disposed : Bool
 }
@@ -75,11 +76,13 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(
     disposed: false,
   }
   tree.in_commit = true
+  defer {
+    tree.in_commit = false
+  }
   (tree.host.begin_commit)()
-  let live = mount_node(tree, root_container, None, spec)
+  defer (tree.host.end_commit)()
+  let live = mount_node(tree, root_container, None, spec, 0, 1)
   tree.root_live = Some(live)
-  (tree.host.end_commit)()
-  tree.in_commit = false
   tree
 }
 
@@ -92,21 +95,35 @@ pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::reconcile(
   if self.disposed {
     return
   }
-  self.in_commit = true
-  (self.host.begin_commit)()
+  let outer_commit = self.in_commit
+  if !outer_commit {
+    self.in_commit = true
+  }
+  defer (if !outer_commit { self.in_commit = false })
+  if !outer_commit {
+    (self.host.begin_commit)()
+  }
+  defer (if !outer_commit { (self.host.end_commit)() })
   ignore(drain_pending_patches(self))
   match self.root_live {
     Some(old) => {
-      let next = patch_node(self, self.root_container, None, old, spec)
+      let (next, _) = patch_node(
+        self,
+        self.root_container,
+        None,
+        old,
+        spec,
+        true,
+        0,
+        1,
+      )
       self.root_live = Some(next)
     }
     None => {
-      let live = mount_node(self, self.root_container, None, spec)
+      let live = mount_node(self, self.root_container, None, spec, 0, 1)
       self.root_live = Some(live)
     }
   }
-  (self.host.end_commit)()
-  self.in_commit = false
 }
 
 ///|
@@ -126,12 +143,16 @@ pub fn[Node, Kind, Prop : Eq, Ev] LiveTree::flush_patches(
   if self.disposed || self.pending_patches.is_empty() {
     return 0
   }
-  self.in_commit = true
-  (self.host.begin_commit)()
-  let applied = drain_pending_patches(self)
-  (self.host.end_commit)()
-  self.in_commit = false
-  applied
+  let outer_commit = self.in_commit
+  if !outer_commit {
+    self.in_commit = true
+  }
+  defer (if !outer_commit { self.in_commit = false })
+  if !outer_commit {
+    (self.host.begin_commit)()
+  }
+  defer (if !outer_commit { (self.host.end_commit)() })
+  drain_pending_patches(self)
 }
 
 ///|
@@ -207,6 +228,9 @@ pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::row_position(
         let count_sig = self.graph.signal(live.sibling_count)
         { index_sig, count_sig, }
       })
+      if live.parked {
+        owner.park()
+      }
       live.pos_owner = Some(owner)
       live.position = Some(pos)
       Some(pos)
@@ -359,17 +383,19 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::notify_controlled_change(
         let outer_commit = self.in_commit
         if !outer_commit {
           self.in_commit = true
+        }
+        defer (if !outer_commit { self.in_commit = false })
+        if !outer_commit {
           (self.host.begin_commit)()
         }
+        defer (if !outer_commit { (self.host.end_commit)() })
         live.syncing = true
+        defer {
+          live.syncing = false
+        }
         (self.host.set_prop)(node, prop_key, wanted)
         live.controlled_actual[prop_key] = wanted
         live.props[prop_key] = wanted
-        live.syncing = false
-        if !outer_commit {
-          (self.host.end_commit)()
-          self.in_commit = false
-        }
       }
     None => ()
   }
@@ -385,19 +411,34 @@ pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::dispose(
     return
   }
   self.disposed = true
+  for p in self.pending_patches {
+    match p.live.pending_patch_idx {
+      Some(m) => m.clear()
+      None => ()
+    }
+  }
   self.pending_patches.clear()
-  self.in_commit = true
-  (self.host.begin_commit)()
+  let outer_commit = self.in_commit
+  if !outer_commit {
+    self.in_commit = true
+  }
+  defer {
+    self.live_by_id.clear()
+    if !outer_commit {
+      self.in_commit = false
+    }
+  }
+  if !outer_commit {
+    (self.host.begin_commit)()
+  }
+  defer (if !outer_commit { (self.host.end_commit)() })
   match self.root_live {
     Some(live) => {
-      unmount_node(self, self.root_container, live)
       self.root_live = None
+      unmount_node(self, self.root_container, live)
     }
     None => ()
   }
-  self.live_by_id.clear()
-  (self.host.end_commit)()
-  self.in_commit = false
 }
 
 ///|
@@ -578,8 +619,15 @@ fn[Node, Kind, Prop, Ev] park_owners_recursive(
     Some(owner) => owner.park()
     None => ()
   }
+  match live.pos_owner {
+    Some(owner) => owner.park()
+    None => ()
+  }
   for c in live.children {
     park_owners_recursive(c)
+  }
+  for _, k in live.kept {
+    park_owners_recursive(k)
   }
 }
 
@@ -588,7 +636,7 @@ fn[Node, Kind, Prop, Ev] unpark_owners_recursive(
   live : LiveNode[Node, Kind, Prop, Ev],
 ) -> Unit {
   live.parked = false
-  match live.dyn_owner {
+  match live.pos_owner {
     Some(owner) => owner.unpark()
     None => ()
   }
@@ -654,6 +702,10 @@ fn[Node, Kind, Prop, Ev] destroy_parked_subtree(
     return
   }
   live.disposed = true
+  match live.pending_patch_idx {
+    Some(m) => m.clear()
+    None => ()
+  }
   run_mount_cleanup(live)
   dispose_dyn_owner(live)
   dispose_pos_owner(live)
@@ -768,6 +820,25 @@ fn[Node : Eq, Kind, Prop, Ev] park_live_node(
 }
 
 ///|
+fn[Node : Eq, Kind, Prop, Ev] park_into_kept(
+  tree : LiveTree[Node, Kind, Prop, Ev],
+  parent_host : Node,
+  parent_live : LiveNode[Node, Kind, Prop, Ev],
+  k : String,
+  old_c : LiveNode[Node, Kind, Prop, Ev],
+) -> Unit {
+  match parent_live.kept.get(k) {
+    Some(prev) => {
+      parent_live.kept.remove(k)
+      destroy_parked_subtree(tree, prev)
+    }
+    None => ()
+  }
+  park_live_node(tree, parent_host, old_c)
+  parent_live.kept[k] = old_c
+}
+
+///|
 fn[Node, Kind, Prop : Eq, Ev] apply_single_dyn_patch(
   tree : LiveTree[Node, Kind, Prop, Ev],
   live : LiveNode[Node, Kind, Prop, Ev],
@@ -775,31 +846,46 @@ fn[Node, Kind, Prop : Eq, Ev] apply_single_dyn_patch(
   key : String,
   next_val : Prop?,
 ) -> Bool {
-  if live.disposed {
+  if live.disposed || live.parked {
     return false
   }
   match next_val {
-    Some(v) =>
-      if live.props.get(key) != Some(v) {
+    Some(v) => {
+      let is_ctrl = (tree.host.is_controlled_prop)(live.kind, key)
+      if is_ctrl {
+        live.controlled_wanted[key] = v
+      }
+      let needs_write = if is_ctrl {
+        live.props.get(key) != Some(v) ||
+        live.controlled_actual.get(key) != Some(v)
+      } else {
+        live.props.get(key) != Some(v)
+      }
+      if needs_write {
         live.props[key] = v
-        if (tree.host.is_controlled_prop)(live.kind, key) {
-          live.controlled_wanted[key] = v
+        if is_ctrl {
           live.controlled_actual[key] = v
         }
         live.syncing = true
+        defer {
+          live.syncing = false
+        }
         (tree.host.set_prop)(hnode, key, v)
-        live.syncing = false
         true
       } else {
         false
       }
+    }
     None =>
       if live.props.contains(key) {
         live.props.remove(key)
         live.controlled_wanted.remove(key)
+        live.controlled_actual.remove(key)
         (tree.host.remove_prop)(hnode, key)
         true
       } else {
+        live.controlled_wanted.remove(key)
+        live.controlled_actual.remove(key)
         false
       }
   }
@@ -814,6 +900,12 @@ fn[Node, Kind, Prop : Eq, Ev] drain_pending_patches(
   }
   let snap = tree.pending_patches.copy()
   tree.pending_patches.clear()
+  for p in snap {
+    match p.live.pending_patch_idx {
+      Some(m) => m.clear()
+      None => ()
+    }
+  }
   let mut applied = 0
   for p in snap {
     if apply_single_dyn_patch(tree, p.live, p.hnode, p.key, p.val) {
@@ -824,25 +916,33 @@ fn[Node, Kind, Prop : Eq, Ev] drain_pending_patches(
 }
 
 ///|
-fn[Node : Eq, Kind, Prop, Ev] enqueue_dyn_patch(
+fn[Node, Kind, Prop, Ev] enqueue_dyn_patch(
   tree : LiveTree[Node, Kind, Prop, Ev],
   live : LiveNode[Node, Kind, Prop, Ev],
   hnode : Node,
   key : String,
   val : Prop?,
 ) -> Unit {
-  for i = 0; i < tree.pending_patches.length(); i = i + 1 {
-    let existing = tree.pending_patches[i]
-    if existing.hnode == hnode && existing.key == key {
-      tree.pending_patches[i] = { live, hnode, key, val, }
-      return
+  let idx_map = match live.pending_patch_idx {
+    Some(m) => m
+    None => {
+      let m : Map[String, Int32] = Map([])
+      live.pending_patch_idx = Some(m)
+      m
     }
   }
-  tree.pending_patches.push({ live, hnode, key, val, })
+  match idx_map.get(key) {
+    Some(idx) => tree.pending_patches[idx] = { live, hnode, key, val, }
+    None => {
+      let idx = tree.pending_patches.length()
+      idx_map[key] = idx
+      tree.pending_patches.push({ live, hnode, key, val, })
+    }
+  }
 }
 
 ///|
-fn[Node : Eq, Kind, Prop : Eq, Ev] bind_dyn_props(
+fn[Node, Kind, Prop : Eq, Ev] bind_dyn_props(
   tree : LiveTree[Node, Kind, Prop, Ev],
   live : LiveNode[Node, Kind, Prop, Ev],
   dyn_props : ArrayView[(String, () -> Prop?)],
@@ -858,7 +958,7 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] bind_dyn_props(
       let compute = pair.1
       ignore(
         tree.graph.render_effect(fn() {
-          if live.disposed {
+          if live.disposed || live.parked {
             return
           }
           let next_val = compute()
@@ -866,10 +966,12 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] bind_dyn_props(
             ignore(apply_single_dyn_patch(tree, live, hnode, key, next_val))
           } else if tree.auto_flush {
             tree.in_commit = true
+            defer {
+              tree.in_commit = false
+            }
             (tree.host.begin_commit)()
+            defer (tree.host.end_commit)()
             ignore(apply_single_dyn_patch(tree, live, hnode, key, next_val))
-            (tree.host.end_commit)()
-            tree.in_commit = false
           } else {
             enqueue_dyn_patch(tree, live, hnode, key, next_val)
           }
@@ -888,14 +990,10 @@ fn[Node, Kind, Prop : Eq, Ev] apply_props_diff(
   next_dyn_props : ArrayView[(String, () -> Prop?)],
 ) -> Unit {
   guard live.host_node is Some(hnode) else { return }
-  let seen : Map[String, Bool] = Map([])
-  for pair in next_dyn_props {
-    seen[pair.0] = true
-  }
+  let had_props = !live.props.is_empty()
   for pair in next_props {
     let k = pair.0
     let v = pair.1
-    seen[k] = true
     let is_ctrl = (tree.host.is_controlled_prop)(live.kind, k)
     if is_ctrl {
       live.controlled_wanted[k] = v
@@ -911,20 +1009,66 @@ fn[Node, Kind, Prop : Eq, Ev] apply_props_diff(
         live.controlled_actual[k] = v
       }
       live.syncing = true
+      defer {
+        live.syncing = false
+      }
       (tree.host.set_prop)(hnode, k, v)
-      live.syncing = false
     }
   }
-  let to_remove : Array[String] = []
-  for k, _ in live.props {
-    if !seen.contains(k) {
-      to_remove.push(k)
+  if !had_props {
+    return
+  }
+  let mut to_remove : Array[String]? = None
+  if next_props.length() + next_dyn_props.length() <= 8 {
+    for k, _ in live.props {
+      let mut found = false
+      for pair in next_props {
+        if pair.0 == k {
+          found = true
+          break
+        }
+      }
+      if !found {
+        for pair in next_dyn_props {
+          if pair.0 == k {
+            found = true
+            break
+          }
+        }
+      }
+      if !found {
+        match to_remove {
+          Some(arr) => arr.push(k)
+          None => to_remove = Some([k])
+        }
+      }
+    }
+  } else {
+    let seen : Map[String, Bool] = Map([])
+    for pair in next_dyn_props {
+      seen[pair.0] = true
+    }
+    for pair in next_props {
+      seen[pair.0] = true
+    }
+    for k, _ in live.props {
+      if !seen.contains(k) {
+        match to_remove {
+          Some(arr) => arr.push(k)
+          None => to_remove = Some([k])
+        }
+      }
     }
   }
-  for k in to_remove {
-    live.props.remove(k)
-    live.controlled_wanted.remove(k)
-    (tree.host.remove_prop)(hnode, k)
+  match to_remove {
+    Some(keys) =>
+      for k in keys {
+        live.props.remove(k)
+        live.controlled_wanted.remove(k)
+        live.controlled_actual.remove(k)
+        (tree.host.remove_prop)(hnode, k)
+      }
+    None => ()
   }
 }
 
@@ -935,19 +1079,46 @@ fn[Node, Kind, Prop, Ev] sync_events(
   next_events : ArrayView[(String, (Ev) -> Unit)],
   force_host : Bool,
 ) -> Unit {
+  let next_len = next_events.length()
+  if next_len == 0 && live.event_names.is_empty() {
+    if force_host {
+      match live.host_node {
+        Some(hnode) => (tree.host.set_events)(hnode, next_events)
+        None => ()
+      }
+    }
+    return
+  }
+  let mut same_names = next_len == live.event_names.length()
+  if same_names {
+    for i = 0; i < next_len; i = i + 1 {
+      if next_events[i].0 != live.event_names[i] {
+        same_names = false
+        break
+      }
+    }
+  }
+  if same_names {
+    for pair in next_events {
+      live.events[pair.0] = pair.1
+    }
+    if force_host {
+      match live.host_node {
+        Some(hnode) => (tree.host.set_events)(hnode, next_events)
+        None => ()
+      }
+    }
+    return
+  }
   live.events.clear()
-  let next_names : Array[String] = []
+  live.event_names.clear()
   for pair in next_events {
     live.events[pair.0] = pair.1
-    next_names.push(pair.0)
+    live.event_names.push(pair.0)
   }
-  let names_changed = force_host || next_names != live.event_names
-  live.event_names = next_names
-  if names_changed {
-    match live.host_node {
-      Some(hnode) => (tree.host.set_events)(hnode, next_events)
-      None => ()
-    }
+  match live.host_node {
+    Some(hnode) => (tree.host.set_events)(hnode, next_events)
+    None => ()
   }
 }
 
@@ -971,6 +1142,8 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
   parent_host : Node,
   anchor : Node?,
   spec : SpecNode[Node, Kind, Prop, Ev],
+  row_index : Int32,
+  sibling_count : Int32,
 ) -> LiveNode[Node, Kind, Prop, Ev] {
   let effective_parent = match spec.portal_target {
     Some(pt) => pt
@@ -1012,11 +1185,43 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
     dyn_owner: None,
     pos_owner: None,
     position: None,
-    row_index: 0,
-    sibling_count: 1,
+    row_index,
+    sibling_count,
+    pending_patch_idx: None,
     parked: false,
     disposed: false,
   }
+  let mut inserted = false
+  let mut mounted_ok = false
+  defer (if !mounted_ok {
+    live.disposed = true
+    dispose_dyn_owner(live)
+    dispose_pos_owner(live)
+    match live.host_node {
+      Some(hnode) => {
+        if tree.focused == Some(hnode) {
+          (tree.host.blur)(hnode)
+          tree.focused = None
+        }
+        unregister_ref(tree, live.ref_name, Some(hnode))
+        unindex_host_node(tree, hnode)
+        for c in live.children {
+          unmount_node(tree, hnode, c)
+        }
+        live.children.clear()
+        if inserted {
+          (tree.host.remove)(effective_parent, hnode)
+        }
+        (tree.host.destroy)(hnode)
+      }
+      None => {
+        for c in live.children {
+          unmount_node(tree, effective_parent, c)
+        }
+        live.children.clear()
+      }
+    }
+  })
   match host_node {
     Some(hnode) => {
       index_host_node(tree, live, hnode)
@@ -1028,9 +1233,14 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
       }
       let child_count = spec.children.length()
       for i, child_spec in spec.children {
-        let child_live = mount_node(tree, hnode, None, child_spec)
-        child_live.row_index = i
-        child_live.sibling_count = child_count
+        let child_live = mount_node(
+          tree,
+          hnode,
+          None,
+          child_spec,
+          i,
+          child_count,
+        )
         live.children.push(child_live)
       }
       insert_node_in_host(
@@ -1040,6 +1250,7 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
         hnode,
         effective_anchor,
       )
+      inserted = true
       match spec.on_mount {
         Some(f) => live.mount_cleanup = Some(f(hnode))
         None => ()
@@ -1049,14 +1260,13 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
       let child_count = spec.children.length()
       for i, child_spec in spec.children {
         let child_live = mount_node(
-          tree, effective_parent, effective_anchor, child_spec,
+          tree, effective_parent, effective_anchor, child_spec, i, child_count,
         )
-        child_live.row_index = i
-        child_live.sibling_count = child_count
         live.children.push(child_live)
       }
     }
   }
+  mounted_ok = true
   live
 }
 
@@ -1073,9 +1283,19 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
     Some(pt) => pt
     None => parent_host
   }
-  blur_if_inside(tree, live)
+  match (tree.focused, live.host_node) {
+    (Some(f), Some(hnode)) if f == hnode => {
+      (tree.host.blur)(hnode)
+      tree.focused = None
+    }
+    _ => ()
+  }
   unregister_ref(tree, live.ref_name, live.host_node)
   live.disposed = true
+  match live.pending_patch_idx {
+    Some(m) => m.clear()
+    None => ()
+  }
   run_mount_cleanup(live)
   dispose_dyn_owner(live)
   dispose_pos_owner(live)
@@ -1154,19 +1374,20 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
   anchor : Node?,
   old : LiveNode[Node, Kind, Prop, Ev],
   next : SpecNode[Node, Kind, Prop, Ev],
-) -> LiveNode[Node, Kind, Prop, Ev] {
+  in_place : Bool,
+  row_index : Int32,
+  sibling_count : Int32,
+) -> (LiveNode[Node, Kind, Prop, Ev], Bool) {
   old.keep_alive = next.keep_alive
   old.tab_index = next.tab_index
   if old.kind != next.kind ||
     old.slot != next.slot ||
     old.portal_target != next.portal_target {
-    let eff_anchor = match first_host_node(old) {
-      Some(n) if old.portal_target is None => Some(n)
-      _ => anchor
-    }
-    let mounted = mount_node(tree, parent_host, eff_anchor, next)
     unmount_node(tree, parent_host, old)
-    return mounted
+    let mounted = mount_node(
+      tree, parent_host, anchor, next, row_index, sibling_count,
+    )
+    return (mounted, true)
   }
 
   let effective_parent = match old.portal_target {
@@ -1187,15 +1408,22 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
 
   if old_virtual && !next_virtual {
     // In-place materialization: create host node and reparent existing children without destroying them!
+    old.row_index = row_index
+    old.sibling_count = sibling_count
     let hnode = (tree.host.create)(next.kind)
-    let insert_anchor = match first_host_node(old) {
-      Some(n) => Some(n)
-      None => effective_anchor
+    let insert_anchor = if in_place {
+      match first_host_node(old) {
+        Some(n) => Some(n)
+        None => effective_anchor
+      }
+    } else {
+      effective_anchor
     }
     old.host_node = Some(hnode)
     index_host_node(tree, old, hnode)
     old.ref_name = next.ref_name
     register_ref(tree, old.ref_name, Some(hnode))
+    dispose_dyn_owner(old)
     apply_props_diff(tree, old, next.props[:], next.dyn_props[:])
     bind_dyn_props(tree, old, next.dyn_props[:])
     sync_events(tree, old, next.events[:], true)
@@ -1206,7 +1434,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
       None => ()
     }
     reconcile_children(tree, hnode, None, old, next.children[:])
-    return old
+    return (old, true)
   }
 
   if !old_virtual && next_virtual {
@@ -1214,12 +1442,13 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
     let hnode = old.host_node.unwrap()
     unregister_ref(tree, old.ref_name, Some(hnode))
     old.ref_name = next.ref_name
+    let reparent_anchor = if in_place { Some(hnode) } else { effective_anchor }
     reparent_live_children(
       tree,
       hnode,
       effective_parent,
       old.children,
-      Some(hnode),
+      reparent_anchor,
     )
     // Only blur if the wrapper itself held focus (children remain mounted!).
     if tree.focused == Some(hnode) {
@@ -1228,6 +1457,10 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
     }
     run_mount_cleanup(old)
     dispose_dyn_owner(old)
+    match old.pending_patch_idx {
+      Some(m) => m.clear()
+      None => ()
+    }
     old.props.clear()
     old.events.clear()
     old.event_names = []
@@ -1244,7 +1477,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
       old,
       next.children[:],
     )
-    return old
+    return (old, true)
   }
 
   match old.host_node {
@@ -1254,6 +1487,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
         old.ref_name = next.ref_name
         register_ref(tree, old.ref_name, Some(hnode))
       }
+      dispose_dyn_owner(old)
       apply_props_diff(tree, old, next.props[:], next.dyn_props[:])
       bind_dyn_props(tree, old, next.dyn_props[:])
       sync_events(tree, old, next.events[:], false)
@@ -1270,7 +1504,132 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
       )
     }
   }
-  old
+  (old, false)
+}
+
+///|
+fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
+  tree : LiveTree[Node, Kind, Prop, Ev],
+  parent_host : Node,
+  cur_anchor : Node?,
+  parked : LiveNode[Node, Kind, Prop, Ev],
+  spec : SpecNode[Node, Kind, Prop, Ev],
+  row_index : Int32,
+  sibling_count : Int32,
+) -> LiveNode[Node, Kind, Prop, Ev] {
+  if parked.kind != spec.kind ||
+    parked.slot != spec.slot ||
+    parked.portal_target != spec.portal_target {
+    destroy_parked_subtree(tree, parked)
+    return mount_node(
+      tree, parent_host, cur_anchor, spec, row_index, sibling_count,
+    )
+  }
+  let effective_parent = match parked.portal_target {
+    Some(pt) => pt
+    None => parent_host
+  }
+  let effective_anchor = match parked.portal_target {
+    Some(_) => None
+    None => cur_anchor
+  }
+  let next_virtual = (tree.host.is_virtual)(
+    spec.kind,
+    spec.props[:],
+    spec.dyn_props[:],
+    spec.events[:],
+  )
+  match (parked.host_node, next_virtual) {
+    (Some(hnode), true) => {
+      // Revived materialized node elides immediately: reparent children out without attaching `hnode` first.
+      parked.keep_alive = spec.keep_alive
+      parked.tab_index = spec.tab_index
+      parked.ref_name = spec.ref_name
+      reparent_live_children(
+        tree,
+        hnode,
+        effective_parent,
+        parked.children,
+        effective_anchor,
+      )
+      attach_nested_portals(tree, parked)
+      for c in parked.children {
+        register_refs_recursive(tree, c)
+      }
+      unpark_owners_recursive(parked)
+      if tree.focused == Some(hnode) {
+        (tree.host.blur)(hnode)
+        tree.focused = None
+      }
+      run_mount_cleanup(parked)
+      dispose_dyn_owner(parked)
+      match parked.pending_patch_idx {
+        Some(m) => m.clear()
+        None => ()
+      }
+      parked.props.clear()
+      parked.events.clear()
+      parked.event_names = []
+      parked.controlled_wanted.clear()
+      parked.controlled_actual.clear()
+      unindex_host_node(tree, hnode)
+      (tree.host.destroy)(hnode)
+      parked.host_node = None
+      reconcile_children(
+        tree,
+        effective_parent,
+        effective_anchor,
+        parked,
+        spec.children[:],
+      )
+      parked
+    }
+    (None, false) => {
+      // Revived virtual node materializes immediately without attaching children to `effective_parent` first.
+      parked.keep_alive = spec.keep_alive
+      parked.tab_index = spec.tab_index
+      parked.row_index = row_index
+      parked.sibling_count = sibling_count
+      unpark_owners_recursive(parked)
+      let hnode = (tree.host.create)(spec.kind)
+      parked.host_node = Some(hnode)
+      index_host_node(tree, parked, hnode)
+      parked.ref_name = spec.ref_name
+      register_ref(tree, parked.ref_name, Some(hnode))
+      for c in parked.children {
+        register_refs_recursive(tree, c)
+      }
+      dispose_dyn_owner(parked)
+      apply_props_diff(tree, parked, spec.props[:], spec.dyn_props[:])
+      bind_dyn_props(tree, parked, spec.dyn_props[:])
+      sync_events(tree, parked, spec.events[:], true)
+      for c in parked.children {
+        attach_physical(tree, hnode, c, None)
+      }
+      insert_node_in_host(
+        tree,
+        effective_parent,
+        parked.slot,
+        hnode,
+        effective_anchor,
+      )
+      match spec.on_mount {
+        Some(f) => parked.mount_cleanup = Some(f(hnode))
+        None => ()
+      }
+      reconcile_children(tree, hnode, None, parked, spec.children[:])
+      parked
+    }
+    _ => {
+      attach_physical(tree, parent_host, parked, cur_anchor)
+      register_refs_recursive(tree, parked)
+      unpark_owners_recursive(parked)
+      let (patched, _) = patch_node(
+        tree, parent_host, cur_anchor, parked, spec, true, row_index, sibling_count,
+      )
+      patched
+    }
+  }
 }
 
 ///|
@@ -1287,10 +1646,8 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   if next_len == 0 {
     for old_c in old_children {
       match old_c.key {
-        Some(k) if old_c.keep_alive => {
-          park_live_node(tree, parent_host, old_c)
-          parent_live.kept[k] = old_c
-        }
+        Some(k) if old_c.keep_alive =>
+          park_into_kept(tree, parent_host, parent_live, k, old_c)
         _ => unmount_node(tree, parent_host, old_c)
       }
     }
@@ -1298,14 +1655,89 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
     return
   }
 
-  // Index old keyed children and match against `next_specs`.
+  // Steady-state fast path: same length and 1-to-1 matching keys at every index (zero temp allocations).
+  let mut steady = old_len == next_len
+  if steady {
+    for i = 0; i < next_len; i = i + 1 {
+      if old_children[i].key != next_specs[i].key {
+        steady = false
+        break
+      }
+    }
+  }
+  if steady {
+    let mut cur_anchor = tail_anchor
+    for j = next_len - 1; j >= 0; j = j - 1 {
+      let (settled, _) = patch_node(
+        tree,
+        parent_host,
+        cur_anchor,
+        old_children[j],
+        next_specs[j],
+        true,
+        j,
+        next_len,
+      )
+      old_children[j] = settled
+      if settled.portal_target is None {
+        match first_host_node(settled) {
+          Some(n) => cur_anchor = Some(n)
+          None => ()
+        }
+      }
+    }
+    let mut any_pos_changed = false
+    for i, child in old_children {
+      if child.row_index != i || child.sibling_count != next_len {
+        child.row_index = i
+        child.sibling_count = next_len
+        if child.position is Some(_) {
+          any_pos_changed = true
+        }
+      }
+    }
+    if any_pos_changed {
+      tree.graph.batch(fn() {
+        for i, child in old_children {
+          match child.position {
+            Some(pos) => {
+              ignore(pos.index_sig.set(i))
+              ignore(pos.count_sig.set(next_len))
+            }
+            None => ()
+          }
+        }
+      })
+    }
+    return
+  }
+
+  // Index old keyed children preserving FIFO order for duplicate keys.
   let keyed_old : Map[String, Int32] = Map([])
+  let mut dup_old : Map[String, Array[Int32]]? = None
   for i, c in old_children {
     match c.key {
-      Some(k) => keyed_old[k] = i
+      Some(k) =>
+        if keyed_old.contains(k) {
+          let dups = match dup_old {
+            Some(m) => m
+            None => {
+              let m : Map[String, Array[Int32]] = Map([])
+              dup_old = Some(m)
+              m
+            }
+          }
+          match dups.get(k) {
+            Some(q) => q.push(i)
+            None => dups[k] = [i]
+          }
+        } else {
+          keyed_old[k] = i
+        }
       None => ()
     }
   }
+  let mut dup_cursor : Map[String, Int32]? = None
   let used_old = Array::make(old_len, false)
   let matched_old_idx : Array[Int32] = Array::make(next_len, -1)
   let revived_kept : Array[LiveNode[Node, Kind, Prop, Ev]?] = Array::make(
@@ -1317,21 +1749,52 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   for j = 0; j < next_len; j = j + 1 {
     let spec = next_specs[j]
     match spec.key {
-      Some(k) =>
+      Some(k) => {
+        let mut matched_oi = -1
         match keyed_old.get(k) {
-          Some(oi) if !used_old[oi] => {
-            used_old[oi] = true
-            matched_old_idx[j] = oi
-          }
+          Some(oi) if !used_old[oi] => matched_oi = oi
           _ =>
-            match parent_live.kept.get(k) {
-              Some(parked) => {
-                parent_live.kept.remove(k)
-                revived_kept[j] = Some(parked)
-              }
+            match dup_old {
+              Some(dups) =>
+                match dups.get(k) {
+                  Some(q) => {
+                    let cursors = match dup_cursor {
+                      Some(m) => m
+                      None => {
+                        let m : Map[String, Int32] = Map([])
+                        dup_cursor = Some(m)
+                        m
+                      }
+                    }
+                    let mut c = cursors.get(k).unwrap_or(0)
+                    while c < q.length() && used_old[q[c]] {
+                      c += 1
+                    }
+                    if c < q.length() {
+                      matched_oi = q[c]
+                      cursors[k] = c + 1
+                    } else {
+                      cursors[k] = c
+                    }
+                  }
+                  None => ()
+                }
               None => ()
             }
         }
+        if matched_oi >= 0 {
+          used_old[matched_oi] = true
+          matched_old_idx[j] = matched_oi
+        } else {
+          match parent_live.kept.get(k) {
+            Some(parked) => {
+              parent_live.kept.remove(k)
+              revived_kept[j] = Some(parked)
+            }
+            None => ()
+          }
+        }
+      }
       None => {
         while unkeyed_cursor < old_len &&
               (
@@ -1354,10 +1817,8 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
     if !used_old[i] {
       let old_c = old_children[i]
       match old_c.key {
-        Some(k) if old_c.keep_alive => {
-          park_live_node(tree, parent_host, old_c)
-          parent_live.kept[k] = old_c
-        }
+        Some(k) if old_c.keep_alive =>
+          park_into_kept(tree, parent_host, parent_live, k, old_c)
         _ => unmount_node(tree, parent_host, old_c)
       }
     }
@@ -1393,26 +1854,27 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
     let spec = next_specs[j]
     let oi = matched_old_idx[j]
     let settled = if oi >= 0 {
-      let patched = patch_node(
+      let (patched, positioned) = patch_node(
         tree,
         parent_host,
         cur_anchor,
         old_children[oi],
         spec,
+        keep_in_place[j],
+        j,
+        next_len,
       )
-      if !keep_in_place[j] {
+      if !keep_in_place[j] && !positioned {
         move_live_before(tree, parent_host, patched, cur_anchor)
       }
       patched
     } else {
       match revived_kept[j] {
-        Some(parked) => {
-          attach_physical(tree, parent_host, parked, cur_anchor)
-          register_refs_recursive(tree, parked)
-          unpark_owners_recursive(parked)
-          patch_node(tree, parent_host, cur_anchor, parked, spec)
-        }
-        None => mount_node(tree, parent_host, cur_anchor, spec)
+        Some(parked) =>
+          revive_kept_node(
+            tree, parent_host, cur_anchor, parked, spec, j, next_len,
+          )
+        None => mount_node(tree, parent_host, cur_anchor, spec, j, next_len)
       }
     }
     next_live[j] = Some(settled)

@@ -1097,3 +1097,730 @@ test "auto_flush dyn_props and controlled echo-back wrap mutations in begin_comm
   tree.dispose()
   assert_eq(mock.live_node_count(), 0)
 }
+
+///|
+test "Fix 1: keep_alive park overwrite destroys displaced parked subtree without leaks" {
+  let g = @Reactive.Graph::new()
+  let sig = g.signal("v0")
+  let base_slots = g.topology().slots().0
+  let cleanups = Ref(0)
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let make_dup = fn(tag : String) {
+    @Reconciler.SpecNode::make(
+      "tab",
+      key="dup",
+      keep_alive=true,
+      props=[("tag", tag)],
+      dyn_props=[("s", fn() { Some(sig.get()) })],
+      on_mount=fn(_) { fn() { cleanups.val += 1 } },
+    )
+  }
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    mock.to_reconciler_host(),
+    @Reconciler.SpecNode::make("tabs", children=[make_dup("1"), make_dup("2")]),
+    graph=g,
+  )
+  let root_id = tree.root_node().unwrap()
+  let ids = mock.children_of(root_id)
+  assert_eq(ids.length(), 2)
+
+  // Removing both duplicate keep_alive nodes parks the first, then overwrites it with the second:
+  // the overwritten first subtree must be destroyed immediately (zero host or reactive leak).
+  tree.reconcile(@Reconciler.SpecNode::make("tabs", children=[]))
+  assert_eq(tree.kept_count(), 1)
+  assert_eq(cleanups.val, 1)
+  assert_true(mock.destroyed_ids().contains(ids[0]))
+  assert_false(mock.destroyed_ids().contains(ids[1]))
+  // Only root + 1 parked node remain live in the host.
+  assert_eq(mock.live_node_count(), 2)
+
+  tree.dispose()
+  assert_eq(cleanups.val, 2)
+  assert_eq(mock.live_node_count(), 0)
+  assert_eq(g.topology().slots().0, base_slots)
+}
+
+///|
+test "Fix 2: duplicate keys preserve FIFO order without unmount/remount churn" {
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    mock.to_reconciler_host(),
+    @Reconciler.SpecNode::make("list", children=[
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "a")]),
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "b")]),
+      @Reconciler.SpecNode::make("row", key="ok", props=[("v", "c")]),
+    ]),
+  )
+  let list_id = tree.root_node().unwrap()
+  let init = mock.children_of(list_id)
+  assert_eq(init.length(), 3)
+
+  // Steady-state with duplicate keys: exact 1-to-1 match, zero moves, zero destroys.
+  mock.reset_counters()
+  tree.reconcile(
+    @Reconciler.SpecNode::make("list", children=[
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "a2")]),
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "b2")]),
+      @Reconciler.SpecNode::make("row", key="ok", props=[("v", "c")]),
+    ]),
+  )
+  assert_eq(mock.children_of(list_id), init)
+  assert_eq(mock.moves(), 0)
+  assert_eq(mock.destroyed_ids().length(), 0)
+
+  // Reorder around duplicate keys: both dups stay alive in original FIFO order [init[0], init[1]].
+  mock.reset_counters()
+  tree.reconcile(
+    @Reconciler.SpecNode::make("list", children=[
+      @Reconciler.SpecNode::make("row", key="ok", props=[("v", "c")]),
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "a3")]),
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "b3")]),
+    ]),
+  )
+  assert_eq(mock.children_of(list_id), [init[2], init[0], init[1]])
+  assert_eq(mock.destroyed_ids().length(), 0)
+
+  // Drop one duplicate: first old dup (init[0]) survives, second old dup (init[1]) unmounts.
+  tree.reconcile(
+    @Reconciler.SpecNode::make("list", children=[
+      @Reconciler.SpecNode::make("row", key="ok", props=[("v", "c")]),
+      @Reconciler.SpecNode::make("row", key="dup", props=[("v", "a4")]),
+    ]),
+  )
+  assert_eq(mock.children_of(list_id), [init[2], init[0]])
+  assert_eq(mock.destroyed_ids(), [init[1]])
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+}
+
+///|
+test "Fix 3: commit and syncing guards stay balanced under re-entrant host callbacks" {
+  let begins = Ref(0)
+  let ends = Ref(0)
+  let prop_writes = Ref(0)
+  let reentrant_calls = Ref(0)
+  let next_id = Ref(1)
+  let tree_ref : Ref[@Reconciler.LiveTree[Int32, String, String, Unit]?] = Ref(
+    None,
+  )
+  let host = @Reconciler.ReconcilerHost::make(
+    create=fn(_) {
+      let id = next_id.val
+      next_id.val += 1
+      id
+    },
+    insert_before=fn(_, _, _) { () },
+    remove=fn(_, _) { () },
+    destroy=fn(_) { () },
+    set_prop=fn(node, key, val) {
+      prop_writes.val += 1
+      // Re-entrant controlled notification while `live.syncing` is active must be suppressed.
+      match tree_ref.val {
+        Some(t) =>
+          t.notify_controlled_change(node, key, val, fn() {
+            reentrant_calls.val += 1
+          })
+        None => ()
+      }
+    },
+    remove_prop=fn(_, _) { () },
+    begin_commit=fn() { begins.val += 1 },
+    end_commit=fn() { ends.val += 1 },
+    is_controlled_prop=fn(k, p) { k == "input" && p == "value" },
+    node_id=fn(id) { id },
+  )
+  let tree = @Reconciler.LiveTree::mount(
+    0,
+    host,
+    @Reconciler.SpecNode::make("input", props=[("value", "init")]),
+  )
+  tree_ref.val = Some(tree)
+  let input_id = tree.root_node().unwrap()
+  assert_eq(begins.val, ends.val)
+
+  // Echo-back sets `live.syncing = true`; re-entrant `notify_controlled_change` inside `set_prop`
+  // must be suppressed, and `live.syncing` must be cleared via `defer` so subsequent edits still work.
+  let user_events = Ref(0)
+  tree.notify_controlled_change(input_id, "value", "bad1", fn() {
+    user_events.val += 1
+  })
+  assert_eq(user_events.val, 1)
+  assert_eq(reentrant_calls.val, 0)
+  assert_eq(begins.val, ends.val)
+
+  // Subsequent controlled change still fires (syncing was properly cleared).
+  tree.notify_controlled_change(input_id, "value", "bad2", fn() {
+    user_events.val += 1
+  })
+  assert_eq(user_events.val, 2)
+  assert_eq(reentrant_calls.val, 0)
+  assert_eq(begins.val, ends.val)
+
+  tree.dispose()
+  assert_eq(begins.val, ends.val)
+}
+
+///|
+test "Fix 4: keep_alive skips stale dyn_props flush, parks pos_owner & nested kept, handles incompatible and virtual revival" {
+  let g = @Reactive.Graph::new()
+  let sig = g.signal("v0")
+  let base_slots = g.topology().slots().0
+  let stale_hits = Ref(0)
+  let fresh_hits = Ref(0)
+  let inner_events = Ref(0)
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let host = mock.to_reconciler_host(is_virtual=fn(
+    kind,
+    props,
+    dyn_props,
+    evs,
+  ) {
+    kind == "group" &&
+    props.is_empty() &&
+    dyn_props.is_empty() &&
+    evs.is_empty()
+  })
+
+  // Mount outer keep_alive tab containing an active child and a nested keep_alive child.
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    host,
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make(
+        "tab",
+        key="outer",
+        keep_alive=true,
+        dyn_props=[
+          (
+            "t",
+            fn() {
+              stale_hits.val += 1
+              Some(sig.get())
+            },
+          ),
+        ],
+        children=[
+          @Reconciler.SpecNode::make("inner", key="nested", keep_alive=true, events=[
+            ("click", fn(_) { inner_events.val += 1 }),
+          ]),
+        ],
+      ),
+      @Reconciler.SpecNode::make(
+        "group",
+        key="elide_me",
+        keep_alive=true,
+        props=[("bg", "card")],
+        children=[@Reconciler.SpecNode::make("leaf", key="lf")],
+      ),
+      @Reconciler.SpecNode::make("box", key="mismatch", keep_alive=true),
+    ]),
+    graph=g,
+  )
+  let root_id = tree.root_node().unwrap()
+  let top_ids = mock.children_of(root_id)
+  let outer_id = top_ids[0]
+  let nested_id = mock.children_of(outer_id)[0]
+  let elide_group_id = top_ids[1]
+  let elide_leaf_id = mock.children_of(elide_group_id)[0]
+  let mismatch_id = top_ids[2]
+  // Lazily create RowPosition on `outer` so `pos_owner` exists before parking.
+  let pos = tree.row_position(outer_id).unwrap()
+  assert_eq(pos.index(), 0)
+  assert_eq(stale_hits.val, 1)
+
+  // Park nested tab inside outer first.
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("tab", key="outer", keep_alive=true, dyn_props=[
+        (
+          "t",
+          fn() {
+            stale_hits.val += 1
+            Some(sig.get())
+          },
+        ),
+      ]),
+      @Reconciler.SpecNode::make(
+        "group",
+        key="elide_me",
+        keep_alive=true,
+        props=[("bg", "card")],
+        children=[@Reconciler.SpecNode::make("leaf", key="lf")],
+      ),
+      @Reconciler.SpecNode::make("box", key="mismatch", keep_alive=true),
+    ]),
+  )
+  assert_eq(tree.kept_count(), 1)
+  assert_false(tree.dispatch_event(nested_id, "click", ()))
+  let stale_before_park = stale_hits.val
+
+  // Now park all 3 top-level keep_alive subtrees (including outer's pos_owner and nested kept).
+  tree.reconcile(@Reconciler.SpecNode::make("root", children=[]))
+  assert_eq(tree.kept_count(), 4)
+  assert_true(g.topology().parked_count() >= 2)
+  ignore(sig.set("v1"))
+  assert_eq(stale_hits.val, stale_before_park)
+
+  // Revive:
+  // 1. `outer` with a NEW dyn_props closure -> stale pre-park closure MUST NOT run!
+  //    Nested `nested` remains parked inside `outer.kept` so dispatch_event still returns false.
+  // 2. `elide_me` as virtual (`props=[]`) -> elides directly without attaching `elide_group_id`!
+  // 3. `mismatch` with incompatible kind `"label"` -> destroyed & freshly mounted with 1 move!
+  mock.reset_counters()
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("tab", key="outer", keep_alive=true, dyn_props=[
+        (
+          "t",
+          fn() {
+            fresh_hits.val += 1
+            Some("fresh:" + sig.get())
+          },
+        ),
+      ]),
+      @Reconciler.SpecNode::make("group", key="elide_me", keep_alive=true, children=[
+        @Reconciler.SpecNode::make("leaf", key="lf"),
+      ]),
+      @Reconciler.SpecNode::make("label", key="mismatch", keep_alive=true),
+    ]),
+  )
+  // Stale closure never flushed on revival; fresh closure ran once with "v1".
+  assert_eq(stale_hits.val, stale_before_park)
+  assert_eq(fresh_hits.val, 1)
+  assert_eq(mock.prop_of(outer_id, "t"), Some("fresh:v1"))
+  // Nested kept subtree stayed parked (still 1 kept subtree, events suppressed).
+  assert_eq(tree.kept_count(), 1)
+  assert_false(tree.dispatch_event(nested_id, "click", ()))
+  assert_eq(inner_events.val, 0)
+  // `elide_me` destroyed its wrapper without attaching it, keeping `elide_leaf_id` intact!
+  assert_true(mock.destroyed_ids().contains(elide_group_id))
+  assert_false(mock.destroyed_ids().contains(elide_leaf_id))
+  // `mismatch` destroyed old `"box"` and mounted fresh `"label"`.
+  assert_true(mock.destroyed_ids().contains(mismatch_id))
+  let after_ids = mock.children_of(root_id)
+  assert_eq(after_ids.length(), 3)
+  assert_eq(after_ids[0], outer_id)
+  assert_eq(after_ids[1], elide_leaf_id)
+  assert_eq(mock.kind_of(after_ids[2]), Some("label"))
+  // Exact 3 moves: 1 attach outer, 1 reparent elide_leaf, 1 mount new mismatch label!
+  assert_eq(mock.moves(), 3)
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+  assert_eq(g.topology().slots().0, base_slots)
+}
+
+///|
+test "Fix 5: replacement blurs old before next.on_mount and non-LIS elision/replacement avoid double moves" {
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let host = mock.to_reconciler_host(is_virtual=fn(
+    kind,
+    props,
+    dyn_props,
+    evs,
+  ) {
+    kind == "group" &&
+    props.is_empty() &&
+    dyn_props.is_empty() &&
+    evs.is_empty()
+  })
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    host,
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("input", key="a"),
+      @Reconciler.SpecNode::make("row", key="b"),
+      @Reconciler.SpecNode::make("row", key="c"),
+    ]),
+  )
+  let root_id = tree.root_node().unwrap()
+  let ids0 = mock.children_of(root_id)
+  let old_a = ids0[0]
+  let b_id = ids0[1]
+  let c_id = ids0[2]
+  tree.set_focused(Some(old_a))
+
+  // Replace `a` ("input" -> "textarea") AND move it to the end (LIS is [b, c], so `a` is !in_place),
+  // while `next.on_mount` immediately focuses the new node.
+  mock.reset_counters()
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("row", key="b"),
+      @Reconciler.SpecNode::make("row", key="c"),
+      @Reconciler.SpecNode::make("textarea", key="a", on_mount=fn(hnode) {
+        tree.set_focused(Some(hnode))
+        fn() { () }
+      }),
+    ]),
+  )
+  let ids1 = mock.children_of(root_id)
+  assert_eq(ids1[0], b_id)
+  assert_eq(ids1[1], c_id)
+  assert_eq(mock.kind_of(ids1[2]), Some("textarea"))
+  // Old `a` was blurred BEFORE `next.on_mount` focused the new node!
+  assert_eq(mock.blurred_ids(), [old_a])
+  assert_eq(tree.focused(), Some(ids1[2]))
+  // Single insert directly at tail anchor (no redundant `move_live_before`)!
+  assert_eq(mock.moves(), 1)
+
+  // Now test non-LIS virtual -> materialized and materialized -> virtual direct placement.
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("group", key="g", children=[
+        @Reconciler.SpecNode::make("leaf", key="l1"),
+        @Reconciler.SpecNode::make("leaf", key="l2"),
+      ]),
+      @Reconciler.SpecNode::make("row", key="b"),
+      @Reconciler.SpecNode::make("row", key="c"),
+    ]),
+  )
+  let kids_v = mock.children_of(root_id)
+  let l1 = kids_v[0]
+  let l2 = kids_v[1]
+  assert_eq(kids_v[2], b_id)
+  assert_eq(kids_v[3], c_id)
+
+  // Move virtual `g` to end (LIS is [b, c], so `g` is !in_place) AND materialize it:
+  // 1 insert for `g` at tail + 2 reparents (`l1`, `l2`) into `g` = 3 moves (not 4!).
+  mock.reset_counters()
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("row", key="b"),
+      @Reconciler.SpecNode::make("row", key="c"),
+      @Reconciler.SpecNode::make("group", key="g", props=[("bg", "x")], children=[
+        @Reconciler.SpecNode::make("leaf", key="l1"),
+        @Reconciler.SpecNode::make("leaf", key="l2"),
+      ]),
+    ]),
+  )
+  let kids_m = mock.children_of(root_id)
+  assert_eq(kids_m.length(), 3)
+  assert_eq(kids_m[0], b_id)
+  assert_eq(kids_m[1], c_id)
+  assert_eq(mock.children_of(kids_m[2]), [l1, l2])
+  assert_eq(mock.moves(), 3)
+
+  // Move materialized `g` back to front (LIS is [b, c], so `g` is !in_place) AND elide it:
+  // 2 reparents (`l1`, `l2`) directly before `b_id` = 2 moves (not 4!).
+  mock.reset_counters()
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("group", key="g", children=[
+        @Reconciler.SpecNode::make("leaf", key="l1"),
+        @Reconciler.SpecNode::make("leaf", key="l2"),
+      ]),
+      @Reconciler.SpecNode::make("row", key="b"),
+      @Reconciler.SpecNode::make("row", key="c"),
+    ]),
+  )
+  assert_eq(mock.children_of(root_id), [l1, l2, b_id, c_id])
+  assert_eq(mock.moves(), 2)
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+}
+
+///|
+test "Fix 6: RowPosition is initialized before mount_node on_mount and initial dyn_props" {
+  let g = @Reactive.Graph::new()
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    mock.to_reconciler_host(),
+    @Reconciler.SpecNode::make("list"),
+    graph=g,
+  )
+  let mount_positions : Array[(Int32, Int32)] = []
+  let dyn_positions : Array[(Int32, Int32)] = []
+  let make_row = fn(k : String, kind : String) {
+    let id_ref : Ref[Int32] = Ref(-1)
+    @Reconciler.SpecNode::make(
+      kind,
+      key=k,
+      dyn_props=[
+        (
+          "pos",
+          fn() {
+            if id_ref.val >= 0 {
+              match tree.row_position(id_ref.val) {
+                Some(p) =>
+                  Some(p.index().to_string() + "/" + p.count().to_string())
+                None => None
+              }
+            } else {
+              None
+            }
+          },
+        ),
+      ],
+      on_mount=fn(hnode) {
+        id_ref.val = hnode
+        let p = tree.row_position(hnode).unwrap()
+        mount_positions.push((p.index(), p.count()))
+        fn() { () }
+      },
+    )
+  }
+
+  // Mount 3 new children during reconcile: on_mount sees exact (j, 3) immediately!
+  tree.reconcile(
+    @Reconciler.SpecNode::make("list", children=[
+      make_row("r0", "row"),
+      make_row("r1", "row"),
+      make_row("r2", "row"),
+    ]),
+  )
+  // Reconcile walks right-to-left, so mount order is (2,3), (1,3), (0,3).
+  assert_eq(mount_positions, [(2, 3), (1, 3), (0, 3)])
+
+  // Also test child mounting inside a newly mounted container (forward order i=0,1):
+  // initial dyn_props AND on_mount see (0,2) and (1,2) via ref lookup!
+  mount_positions.clear()
+  let make_sub = fn(k : String) {
+    @Reconciler.SpecNode::make(
+      "sub",
+      key=k,
+      ref_name=k,
+      dyn_props=[
+        (
+          "idx",
+          fn() {
+            let hnode = tree.node_by_ref(k).unwrap()
+            let p = tree.row_position(hnode).unwrap()
+            dyn_positions.push((p.index(), p.count()))
+            Some(p.index().to_string() + "/" + p.count().to_string())
+          },
+        ),
+      ],
+      on_mount=fn(hnode) {
+        let p = tree.row_position(hnode).unwrap()
+        mount_positions.push((p.index(), p.count()))
+        fn() { () }
+      },
+    )
+  }
+  tree.reconcile(
+    @Reconciler.SpecNode::make("list", children=[
+      @Reconciler.SpecNode::make("group", key="g", children=[
+        make_sub("s0"),
+        make_sub("s1"),
+      ]),
+    ]),
+  )
+  assert_eq(dyn_positions, [(0, 2), (1, 2)])
+  assert_eq(mount_positions, [(0, 2), (1, 2)])
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+}
+
+///|
+test "Fix 7: controlled dyn_props, controlled_actual cleanup on removal, and dyn_owner disposal before remove_prop" {
+  let g = @Reactive.Graph::new()
+  let val_sig = g.signal("init")
+  let removed_sig = g.signal("old")
+  let stale_dyn_fired = Ref(0)
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let base_host = mock.to_reconciler_host(is_controlled_prop=fn(kind, key) {
+    kind == "input" && key == "value"
+  })
+  let host = @Reconciler.ReconcilerHost::make(
+    create=base_host.create,
+    insert_before=base_host.insert_before,
+    insert_slot=base_host.insert_slot,
+    remove=base_host.remove,
+    destroy=base_host.destroy,
+    set_prop=base_host.set_prop,
+    remove_prop=fn(node, key) {
+      // Mutate `removed_sig` during `remove_prop`: old `dyn_owner` must ALREADY be disposed!
+      if key == "stale" {
+        ignore(removed_sig.set("mutated-during-remove"))
+      }
+      (base_host.remove_prop)(node, key)
+    },
+    set_events=base_host.set_events,
+    blur=base_host.blur,
+    begin_commit=base_host.begin_commit,
+    end_commit=base_host.end_commit,
+    is_controlled_prop=base_host.is_controlled_prop,
+    is_virtual=base_host.is_virtual,
+    node_id=fn(id) { id },
+  )
+
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    host,
+    @Reconciler.SpecNode::make("input", dyn_props=[
+      ("value", fn() { Some(val_sig.get()) }),
+      (
+        "stale",
+        fn() {
+          stale_dyn_fired.val += 1
+          Some(removed_sig.get())
+        },
+      ),
+    ]),
+    graph=g,
+  )
+  let input_id = tree.root_node().unwrap()
+  assert_eq(mock.prop_of(input_id, "value"), Some("init"))
+  assert_eq(stale_dyn_fired.val, 1)
+
+  // Controlled dyn_prop: user types "bad", model rejects edit -> echo-back restores "init"!
+  mock.reset_counters()
+  tree.notify_controlled_change(input_id, "value", "bad", fn() { () })
+  assert_eq(mock.prop_of(input_id, "value"), Some("init"))
+  assert_eq(mock.prop_writes(), 1)
+
+  // Remove both "value" and "stale":
+  // 1. Old `dyn_owner` is disposed BEFORE `remove_prop("stale")` runs, so `stale_dyn_fired` stays 1!
+  // 2. Removing "value" clears `controlled_actual` and `controlled_wanted` so no stale echo occurs!
+  tree.reconcile(@Reconciler.SpecNode::make("input"))
+  assert_eq(stale_dyn_fired.val, 1)
+  assert_eq(mock.prop_of(input_id, "stale"), None)
+  assert_eq(mock.prop_of(input_id, "value"), None)
+
+  mock.reset_counters()
+  tree.notify_controlled_change(input_id, "value", "free", fn() { () })
+  assert_eq(mock.prop_writes(), 0)
+
+  // Re-adding controlled "value" with the same value `"init"` writes to host cleanly.
+  tree.reconcile(@Reconciler.SpecNode::make("input", props=[("value", "init")]))
+  assert_eq(mock.prop_writes(), 1)
+  assert_eq(mock.prop_of(input_id, "value"), Some("init"))
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+}
+
+///|
+test "Fix 8: deep subtree unmount blurs focused leaf in O(1) per node" {
+  let mock : @Reconciler.MockHost[String, String, Unit] = @Reconciler.MockHost::new()
+  let mut spec = @Reconciler.SpecNode::make("leaf", ref_name="deep-leaf")
+  for i = 0; i < 150; i = i + 1 {
+    spec = @Reconciler.SpecNode::make("box", key=i.to_string(), children=[spec])
+  }
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    mock.to_reconciler_host(),
+    @Reconciler.SpecNode::make("root", children=[spec]),
+  )
+  let leaf_id = tree.node_by_ref("deep-leaf").unwrap()
+  tree.set_focused(Some(leaf_id))
+
+  tree.reconcile(@Reconciler.SpecNode::make("root", children=[]))
+  assert_eq(mock.blurred_ids(), [leaf_id])
+  assert_eq(tree.focused(), None)
+  assert_eq(mock.live_node_count(), 1)
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+}
+
+///|
+test "Fix 9: O(1) dyn patch coalescing and steady-state reconcile/props/events fast paths" {
+  let g = @Reactive.Graph::new()
+  let sigs : Array[@Reactive.Signal[String]] = []
+  let kids : Array[@Reconciler.SpecNode[Int32, String, String, String]] = []
+  let click_log : Array[String] = []
+  for i = 0; i < 100; i = i + 1 {
+    let s = g.signal("init-" + i.to_string())
+    sigs.push(s)
+    kids.push(
+      @Reconciler.SpecNode::make(
+        "item",
+        key="k" + i.to_string(),
+        props=[("a", "1"), ("b", "2")],
+        dyn_props=[("v", fn() { Some(s.get()) })],
+        events=[("click", fn(ev) { click_log.push("v1:" + ev) })],
+      ),
+    )
+  }
+  let mock : @Reconciler.MockHost[String, String, String] = @Reconciler.MockHost::new()
+  let tree = @Reconciler.LiveTree::mount(
+    mock.root_id(),
+    mock.to_reconciler_host(),
+    @Reconciler.SpecNode::make("list", children=kids),
+    graph=g,
+    auto_flush=false,
+  )
+  let list_id = tree.root_node().unwrap()
+  let item_ids = mock.children_of(list_id)
+
+  // Queue 5 updates per signal (500 enqueues across 100 nodes) -> coalesced O(1) into 100 patches!
+  mock.reset_counters()
+  for round = 0; round < 5; round = round + 1 {
+    for i = 0; i < 100; i = i + 1 {
+      ignore(sigs[i].set("r" + round.to_string() + "-" + i.to_string()))
+    }
+  }
+  assert_eq(tree.stats().pending_patches, 100)
+  let flushed = tree.flush_patches()
+  assert_eq(flushed, 100)
+  assert_eq(mock.prop_writes(), 100)
+  assert_eq(mock.prop_of(item_ids[0], "v"), Some("r4-0"))
+  assert_eq(mock.prop_of(item_ids[99], "v"), Some("r4-99"))
+
+  // Steady-state reconcile with identical keys & event names updates event closures in-place
+  // with 0 host moves, 0 prop writes, and 0 host event re-binds!
+  let next_kids : Array[@Reconciler.SpecNode[Int32, String, String, String]] = []
+  for i = 0; i < 100; i = i + 1 {
+    let s = sigs[i]
+    next_kids.push(
+      @Reconciler.SpecNode::make(
+        "item",
+        key="k" + i.to_string(),
+        props=[("a", "1"), ("b", "2")],
+        dyn_props=[("v", fn() { Some(s.get()) })],
+        events=[("click", fn(ev) { click_log.push("v2:" + ev) })],
+      ),
+    )
+  }
+  mock.reset_counters()
+  tree.reconcile(@Reconciler.SpecNode::make("list", children=next_kids))
+  assert_eq(mock.moves(), 0)
+  assert_eq(mock.prop_writes(), 0)
+  assert_eq(mock.prop_removals(), 0)
+  assert_eq(mock.event_binds(), 0)
+  assert_true(tree.dispatch_event(item_ids[0], "click", "ok"))
+  assert_eq(click_log, ["v2:ok"])
+
+  // Also test large (>8 props) prop diff path and prop removal on small (<=8) path.
+  tree.reconcile(
+    @Reconciler.SpecNode::make("big", props=[
+      ("p1", "1"),
+      ("p2", "2"),
+      ("p3", "3"),
+      ("p4", "4"),
+      ("p5", "5"),
+      ("p6", "6"),
+      ("p7", "7"),
+      ("p8", "8"),
+      ("p9", "9"),
+      ("p10", "10"),
+    ]),
+  )
+  let big_id = tree.root_node().unwrap()
+  assert_eq(mock.prop_of(big_id, "p10"), Some("10"))
+  tree.reconcile(
+    @Reconciler.SpecNode::make("big", props=[
+      ("p1", "1"),
+      ("p2", "2"),
+      ("p3", "3"),
+      ("p4", "4"),
+      ("p5", "5"),
+      ("p6", "6"),
+      ("p7", "7"),
+      ("p8", "8"),
+      ("p9", "9"),
+    ]),
+  )
+  assert_eq(mock.prop_of(big_id, "p10"), None)
+  assert_eq(mock.prop_of(big_id, "p9"), Some("9"))
+
+  tree.dispose()
+  assert_eq(mock.live_node_count(), 0)
+}
