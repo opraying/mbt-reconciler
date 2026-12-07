@@ -23,6 +23,7 @@ priv struct LiveNode[Node, Kind, Prop, Ev] {
   mut row_index : Int32
   mut sibling_count : Int32
   mut pending_patch_idx : Map[String, Int32]?
+  mut last_spec : SpecNode[Node, Kind, Prop, Ev]?
   mut parked : Bool
   mut disposed : Bool
 }
@@ -702,6 +703,7 @@ fn[Node, Kind, Prop, Ev] destroy_parked_subtree(
     return
   }
   live.disposed = true
+  live.last_spec = None
   match live.pending_patch_idx {
     Some(m) => m.clear()
     None => ()
@@ -1188,6 +1190,7 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
     row_index,
     sibling_count,
     pending_patch_idx: None,
+    last_spec: Some(spec),
     parked: false,
     disposed: false,
   }
@@ -1275,13 +1278,14 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
   tree : LiveTree[Node, Kind, Prop, Ev],
   parent_host : Node,
   live : LiveNode[Node, Kind, Prop, Ev],
+  retired~ : Bool = false,
 ) -> Unit {
   if live.disposed {
     return
   }
-  let effective_parent = match live.portal_target {
-    Some(pt) => pt
-    None => parent_host
+  let (effective_parent, effective_retired) = match live.portal_target {
+    Some(pt) => (pt, false)
+    None => (parent_host, retired)
   }
   match (tree.focused, live.host_node) {
     (Some(f), Some(hnode)) if f == hnode => {
@@ -1292,6 +1296,7 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
   }
   unregister_ref(tree, live.ref_name, live.host_node)
   live.disposed = true
+  live.last_spec = None
   match live.pending_patch_idx {
     Some(m) => m.clear()
     None => ()
@@ -1305,17 +1310,38 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
   live.kept.clear()
   match live.host_node {
     Some(hnode) => {
+      let node_retired = if effective_retired {
+        true
+      } else {
+        match tree.host.will_unmount {
+          Some(hook) => hook(hnode)
+          None => false
+        }
+      }
+      if node_retired &&
+        (!live.events.is_empty() || !live.event_names.is_empty()) {
+        live.events.clear()
+        live.event_names.clear()
+        (tree.host.set_events)(hnode, [][:])
+      } else {
+        live.events.clear()
+        live.event_names.clear()
+      }
       unindex_host_node(tree, hnode)
       for c in live.children {
-        unmount_node(tree, hnode, c)
+        unmount_node(tree, hnode, c, retired=node_retired)
       }
       live.children.clear()
-      (tree.host.remove)(effective_parent, hnode)
-      (tree.host.destroy)(hnode)
+      if !node_retired {
+        (tree.host.remove)(effective_parent, hnode)
+        (tree.host.destroy)(hnode)
+      }
     }
     None => {
+      live.events.clear()
+      live.event_names.clear()
       for c in live.children {
-        unmount_node(tree, effective_parent, c)
+        unmount_node(tree, effective_parent, c, retired=effective_retired)
       }
       live.children.clear()
     }
@@ -1378,6 +1404,12 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
   row_index : Int32,
   sibling_count : Int32,
 ) -> (LiveNode[Node, Kind, Prop, Ev], Bool) {
+  if old.controlled_wanted.is_empty() {
+    match old.last_spec {
+      Some(prev_spec) if physical_equal(prev_spec, next) => return (old, false)
+      _ => ()
+    }
+  }
   old.keep_alive = next.keep_alive
   old.tab_index = next.tab_index
   if old.kind != next.kind ||
@@ -1434,6 +1466,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
       None => ()
     }
     reconcile_children(tree, hnode, None, old, next.children[:])
+    old.last_spec = Some(next)
     return (old, true)
   }
 
@@ -1477,6 +1510,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
       old,
       next.children[:],
     )
+    old.last_spec = Some(next)
     return (old, true)
   }
 
@@ -1504,6 +1538,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
       )
     }
   }
+  old.last_spec = Some(next)
   (old, false)
 }
 
@@ -1633,6 +1668,60 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
 }
 
 ///|
+const REALIGN_BUDGET : Int32 = 64
+
+///|
+fn[Node, Kind, Prop, Ev] sync_row_positions(
+  tree : LiveTree[Node, Kind, Prop, Ev],
+  children : Array[LiveNode[Node, Kind, Prop, Ev]],
+  next_len : Int32,
+) -> Unit {
+  let mut any_pos_changed = false
+  for i, child in children {
+    if child.row_index != i || child.sibling_count != next_len {
+      child.row_index = i
+      child.sibling_count = next_len
+      if child.position is Some(_) {
+        any_pos_changed = true
+      }
+    }
+  }
+  if any_pos_changed {
+    tree.graph.batch(fn() {
+      for i, child in children {
+        match child.position {
+          Some(pos) => {
+            ignore(pos.index_sig.set(i))
+            ignore(pos.count_sig.set(next_len))
+          }
+          None => ()
+        }
+      }
+    })
+  }
+}
+
+///|
+fn[Node, Kind, Prop, Ev] suffix_keys_match(
+  old_children : Array[LiveNode[Node, Kind, Prop, Ev]],
+  next_specs : ArrayView[SpecNode[Node, Kind, Prop, Ev]],
+  oi_start : Int32,
+  ni_start : Int32,
+  old_end : Int32,
+) -> Bool {
+  let mut oi = oi_start
+  let mut ni = ni_start
+  while oi < old_end {
+    if old_children[oi].key != next_specs[ni].key {
+      return false
+    }
+    oi += 1
+    ni += 1
+  }
+  true
+}
+
+///|
 fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   tree : LiveTree[Node, Kind, Prop, Ev],
   parent_host : Node,
@@ -1655,17 +1744,122 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
     return
   }
 
-  // Steady-state fast path: same length and 1-to-1 matching keys at every index (zero temp allocations).
-  let mut steady = old_len == next_len
-  if steady {
+  // Whole-list physical-equality fast path: identical reused SpecNode references need zero diffing.
+  if old_len == next_len {
+    let mut all_phys_eq = true
     for i = 0; i < next_len; i = i + 1 {
-      if old_children[i].key != next_specs[i].key {
-        steady = false
+      let c = old_children[i]
+      if !c.controlled_wanted.is_empty() {
+        all_phys_eq = false
         break
       }
+      match c.last_spec {
+        Some(ps) if physical_equal(ps, next_specs[i]) => ()
+        _ => {
+          all_phys_eq = false
+          break
+        }
+      }
+    }
+    if all_phys_eq {
+      return
     }
   }
-  if steady {
+
+  // Alternating prefix/suffix shrink + realignBudget=64 probe to isolate a minimal local edit window.
+  let mut old_start = 0
+  let mut old_end = old_len
+  let mut new_start = 0
+  let mut new_end = next_len
+  let mut check_head = true
+  let mut head_done = false
+  let mut tail_done = false
+  while old_start < old_end && new_start < new_end && (!head_done || !tail_done) {
+    if check_head && !head_done {
+      if old_children[old_start].key == next_specs[new_start].key {
+        old_start += 1
+        new_start += 1
+      } else {
+        head_done = true
+        // Realign probe: when front mismatches before tail finishes, probe up to REALIGN_BUDGET
+        // steps ahead at the length delta to snap the edit window without scanning the tail backwards.
+        if !tail_done {
+          let rem_old = old_end - old_start
+          let rem_new = new_end - new_start
+          let delta = rem_new - rem_old
+          let max_probe = if rem_old < REALIGN_BUDGET {
+            rem_old
+          } else {
+            REALIGN_BUDGET
+          }
+          if delta >= 0 {
+            for a = 0; a < max_probe; a = a + 1 {
+              let oi = old_start + a
+              let ni = new_start + a + delta
+              if oi < old_end &&
+                ni < new_end &&
+                old_children[oi].key == next_specs[ni].key &&
+                suffix_keys_match(
+                  old_children,
+                  next_specs,
+                  oi + 1,
+                  ni + 1,
+                  old_end,
+                ) {
+                old_end = oi
+                new_end = ni
+                tail_done = true
+                break
+              }
+            }
+          } else {
+            let neg_delta = -delta
+            let max_new_probe = if rem_new < REALIGN_BUDGET {
+              rem_new
+            } else {
+              REALIGN_BUDGET
+            }
+            for a = 0; a < max_new_probe; a = a + 1 {
+              let oi = old_start + a + neg_delta
+              let ni = new_start + a
+              if oi < old_end &&
+                ni < new_end &&
+                old_children[oi].key == next_specs[ni].key &&
+                suffix_keys_match(
+                  old_children,
+                  next_specs,
+                  oi + 1,
+                  ni + 1,
+                  old_end,
+                ) {
+                old_end = oi
+                new_end = ni
+                tail_done = true
+                break
+              }
+            }
+          }
+        }
+      }
+    } else if !tail_done {
+      let tail_old_key = old_children[old_end - 1].key
+      let tail_new_key = next_specs[new_end - 1].key
+      let dup_conflict = match tail_old_key {
+        Some(_) => old_children[old_start].key == tail_old_key
+        None => false
+      }
+      if !dup_conflict && tail_old_key == tail_new_key {
+        old_end -= 1
+        new_end -= 1
+      } else {
+        tail_done = true
+      }
+    }
+    check_head = !check_head
+  }
+
+  // Case 1: Steady-state 1-to-1 key match (empty edit window, zero temp allocations).
+  if old_start == old_end && new_start == new_end {
     let mut cur_anchor = tail_anchor
     for j = next_len - 1; j >= 0; j = j - 1 {
       let (settled, _) = patch_node(
@@ -1686,37 +1880,167 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
         }
       }
     }
-    let mut any_pos_changed = false
-    for i, child in old_children {
-      if child.row_index != i || child.sibling_count != next_len {
-        child.row_index = i
-        child.sibling_count = next_len
-        if child.position is Some(_) {
-          any_pos_changed = true
-        }
-      }
-    }
-    if any_pos_changed {
-      tree.graph.batch(fn() {
-        for i, child in old_children {
-          match child.position {
-            Some(pos) => {
-              ignore(pos.index_sig.set(i))
-              ignore(pos.count_sig.set(next_len))
-            }
-            None => ()
-          }
-        }
-      })
-    }
+    sync_row_positions(tree, old_children, next_len)
     return
   }
 
-  // Index old keyed children preserving FIFO order for duplicate keys.
+  // Case 2: Pure insertion window (zero hash map, zero LIS).
+  if old_start == old_end {
+    let next_live : Array[LiveNode[Node, Kind, Prop, Ev]?] = Array::make(
+      next_len,
+      None,
+    )
+    let mut cur_anchor = tail_anchor
+    // Patch suffix [new_end ..< next_len]
+    for j = next_len - 1; j >= new_end; j = j - 1 {
+      let oi = old_end + (j - new_end)
+      let (settled, _) = patch_node(
+        tree,
+        parent_host,
+        cur_anchor,
+        old_children[oi],
+        next_specs[j],
+        true,
+        j,
+        next_len,
+      )
+      next_live[j] = Some(settled)
+      if settled.portal_target is None {
+        match first_host_node(settled) {
+          Some(n) => cur_anchor = Some(n)
+          None => ()
+        }
+      }
+    }
+    // Mount or revive newly inserted window [new_start ..< new_end]
+    for j = new_end - 1; j >= new_start; j = j - 1 {
+      let spec = next_specs[j]
+      let settled = match spec.key {
+        Some(k) =>
+          match parent_live.kept.get(k) {
+            Some(parked) => {
+              parent_live.kept.remove(k)
+              revive_kept_node(
+                tree, parent_host, cur_anchor, parked, spec, j, next_len,
+              )
+            }
+            None => mount_node(tree, parent_host, cur_anchor, spec, j, next_len)
+          }
+        None => mount_node(tree, parent_host, cur_anchor, spec, j, next_len)
+      }
+      next_live[j] = Some(settled)
+      if settled.portal_target is None {
+        match first_host_node(settled) {
+          Some(n) => cur_anchor = Some(n)
+          None => ()
+        }
+      }
+    }
+    // Patch prefix [0 ..< new_start]
+    for j = new_start - 1; j >= 0; j = j - 1 {
+      let (settled, _) = patch_node(
+        tree,
+        parent_host,
+        cur_anchor,
+        old_children[j],
+        next_specs[j],
+        true,
+        j,
+        next_len,
+      )
+      next_live[j] = Some(settled)
+      if settled.portal_target is None {
+        match first_host_node(settled) {
+          Some(n) => cur_anchor = Some(n)
+          None => ()
+        }
+      }
+    }
+    old_children.clear()
+    for item in next_live {
+      match item {
+        Some(n) => old_children.push(n)
+        None => ()
+      }
+    }
+    sync_row_positions(tree, old_children, next_len)
+    return
+  }
+
+  // Case 3: Pure deletion window (zero hash map, zero LIS).
+  if new_start == new_end {
+    for i = old_start; i < old_end; i = i + 1 {
+      let old_c = old_children[i]
+      match old_c.key {
+        Some(k) if old_c.keep_alive =>
+          park_into_kept(tree, parent_host, parent_live, k, old_c)
+        _ => unmount_node(tree, parent_host, old_c)
+      }
+    }
+    let next_live : Array[LiveNode[Node, Kind, Prop, Ev]?] = Array::make(
+      next_len,
+      None,
+    )
+    let mut cur_anchor = tail_anchor
+    for j = next_len - 1; j >= new_end; j = j - 1 {
+      let oi = old_end + (j - new_end)
+      let (settled, _) = patch_node(
+        tree,
+        parent_host,
+        cur_anchor,
+        old_children[oi],
+        next_specs[j],
+        true,
+        j,
+        next_len,
+      )
+      next_live[j] = Some(settled)
+      if settled.portal_target is None {
+        match first_host_node(settled) {
+          Some(n) => cur_anchor = Some(n)
+          None => ()
+        }
+      }
+    }
+    for j = new_start - 1; j >= 0; j = j - 1 {
+      let (settled, _) = patch_node(
+        tree,
+        parent_host,
+        cur_anchor,
+        old_children[j],
+        next_specs[j],
+        true,
+        j,
+        next_len,
+      )
+      next_live[j] = Some(settled)
+      if settled.portal_target is None {
+        match first_host_node(settled) {
+          Some(n) => cur_anchor = Some(n)
+          None => ()
+        }
+      }
+    }
+    old_children.clear()
+    for item in next_live {
+      match item {
+        Some(n) => old_children.push(n)
+        None => ()
+      }
+    }
+    sync_row_positions(tree, old_children, next_len)
+    return
+  }
+
+  // Case 4: Local middle edit window [old_start..old_end) -> [new_start..new_end).
+  // Index ONLY the local old window preserving FIFO order for duplicate keys.
+  let mid_old_len = old_end - old_start
+  let mid_new_len = new_end - new_start
   let keyed_old : Map[String, Int32] = Map([])
   let mut dup_old : Map[String, Array[Int32]]? = None
-  for i, c in old_children {
-    match c.key {
+  for li = 0; li < mid_old_len; li = li + 1 {
+    let i = old_start + li
+    match old_children[i].key {
       Some(k) =>
         if keyed_old.contains(k) {
           let dups = match dup_old {
@@ -1728,31 +2052,31 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
             }
           }
           match dups.get(k) {
-            Some(q) => q.push(i)
-            None => dups[k] = [i]
+            Some(q) => q.push(li)
+            None => dups[k] = [li]
           }
         } else {
-          keyed_old[k] = i
+          keyed_old[k] = li
         }
       None => ()
     }
   }
   let mut dup_cursor : Map[String, Int32]? = None
-  let used_old = Array::make(old_len, false)
-  let matched_old_idx : Array[Int32] = Array::make(next_len, -1)
+  let used_old = Array::make(mid_old_len, false)
+  let matched_old_idx : Array[Int32] = Array::make(mid_new_len, -1)
   let revived_kept : Array[LiveNode[Node, Kind, Prop, Ev]?] = Array::make(
-    next_len,
+    mid_new_len,
     None,
   )
   let mut unkeyed_cursor = 0
 
-  for j = 0; j < next_len; j = j + 1 {
-    let spec = next_specs[j]
+  for lj = 0; lj < mid_new_len; lj = lj + 1 {
+    let spec = next_specs[new_start + lj]
     match spec.key {
       Some(k) => {
-        let mut matched_oi = -1
+        let mut matched_li = -1
         match keyed_old.get(k) {
-          Some(oi) if !used_old[oi] => matched_oi = oi
+          Some(li) if !used_old[li] => matched_li = li
           _ =>
             match dup_old {
               Some(dups) =>
@@ -1771,7 +2095,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
                       c += 1
                     }
                     if c < q.length() {
-                      matched_oi = q[c]
+                      matched_li = q[c]
                       cursors[k] = c + 1
                     } else {
                       cursors[k] = c
@@ -1782,40 +2106,40 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
               None => ()
             }
         }
-        if matched_oi >= 0 {
-          used_old[matched_oi] = true
-          matched_old_idx[j] = matched_oi
+        if matched_li >= 0 {
+          used_old[matched_li] = true
+          matched_old_idx[lj] = old_start + matched_li
         } else {
           match parent_live.kept.get(k) {
             Some(parked) => {
               parent_live.kept.remove(k)
-              revived_kept[j] = Some(parked)
+              revived_kept[lj] = Some(parked)
             }
             None => ()
           }
         }
       }
       None => {
-        while unkeyed_cursor < old_len &&
+        while unkeyed_cursor < mid_old_len &&
               (
                 used_old[unkeyed_cursor] ||
-                old_children[unkeyed_cursor].key is Some(_)
+                old_children[old_start + unkeyed_cursor].key is Some(_)
               ) {
           unkeyed_cursor += 1
         }
-        if unkeyed_cursor < old_len {
+        if unkeyed_cursor < mid_old_len {
           used_old[unkeyed_cursor] = true
-          matched_old_idx[j] = unkeyed_cursor
+          matched_old_idx[lj] = old_start + unkeyed_cursor
           unkeyed_cursor += 1
         }
       }
     }
   }
 
-  // Park or unmount all removed old children first.
-  for i = 0; i < old_len; i = i + 1 {
-    if !used_old[i] {
-      let old_c = old_children[i]
+  // Park or unmount all removed old children in the local edit window first.
+  for li = 0; li < mid_old_len; li = li + 1 {
+    if !used_old[li] {
+      let old_c = old_children[old_start + li]
       match old_c.key {
         Some(k) if old_c.keep_alive =>
           park_into_kept(tree, parent_host, parent_live, k, old_c)
@@ -1824,35 +2148,56 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
     }
   }
 
-  // Compute LIS over surviving old indices to minimize host `insert_before` moves.
+  // Compute LIS over surviving old indices in the local middle window only.
   let surviving_old : Array[Int32] = []
-  let surviving_new_pos : Array[Int32] = []
-  for j = 0; j < next_len; j = j + 1 {
-    let oi = matched_old_idx[j]
+  let surviving_local_pos : Array[Int32] = []
+  for lj = 0; lj < mid_new_len; lj = lj + 1 {
+    let oi = matched_old_idx[lj]
     if oi >= 0 {
       surviving_old.push(oi)
-      surviving_new_pos.push(j)
+      surviving_local_pos.push(lj)
     }
   }
-  let keep_in_place = Array::make(next_len, false)
+  let keep_in_place = Array::make(mid_new_len, false)
   if !surviving_old.is_empty() {
     let lis_flags = @Reactive.longest_increasing_subsequence(surviving_old)
     for k = 0; k < lis_flags.length(); k = k + 1 {
       if lis_flags[k] {
-        keep_in_place[surviving_new_pos[k]] = true
+        keep_in_place[surviving_local_pos[k]] = true
       }
     }
   }
 
-  // Walk right-to-left so `cur_anchor` is always the already-settled next materialized sibling.
+  // Walk right-to-left over suffix, local middle window, and prefix.
   let next_live : Array[LiveNode[Node, Kind, Prop, Ev]?] = Array::make(
     next_len,
     None,
   )
   let mut cur_anchor = tail_anchor
-  for j = next_len - 1; j >= 0; j = j - 1 {
+  for j = next_len - 1; j >= new_end; j = j - 1 {
+    let oi = old_end + (j - new_end)
+    let (settled, _) = patch_node(
+      tree,
+      parent_host,
+      cur_anchor,
+      old_children[oi],
+      next_specs[j],
+      true,
+      j,
+      next_len,
+    )
+    next_live[j] = Some(settled)
+    if settled.portal_target is None {
+      match first_host_node(settled) {
+        Some(n) => cur_anchor = Some(n)
+        None => ()
+      }
+    }
+  }
+  for lj = mid_new_len - 1; lj >= 0; lj = lj - 1 {
+    let j = new_start + lj
     let spec = next_specs[j]
-    let oi = matched_old_idx[j]
+    let oi = matched_old_idx[lj]
     let settled = if oi >= 0 {
       let (patched, positioned) = patch_node(
         tree,
@@ -1860,16 +2205,16 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
         cur_anchor,
         old_children[oi],
         spec,
-        keep_in_place[j],
+        keep_in_place[lj],
         j,
         next_len,
       )
-      if !keep_in_place[j] && !positioned {
+      if !keep_in_place[lj] && !positioned {
         move_live_before(tree, parent_host, patched, cur_anchor)
       }
       patched
     } else {
-      match revived_kept[j] {
+      match revived_kept[lj] {
         Some(parked) =>
           revive_kept_node(
             tree, parent_host, cur_anchor, parked, spec, j, next_len,
@@ -1877,6 +2222,25 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
         None => mount_node(tree, parent_host, cur_anchor, spec, j, next_len)
       }
     }
+    next_live[j] = Some(settled)
+    if settled.portal_target is None {
+      match first_host_node(settled) {
+        Some(n) => cur_anchor = Some(n)
+        None => ()
+      }
+    }
+  }
+  for j = new_start - 1; j >= 0; j = j - 1 {
+    let (settled, _) = patch_node(
+      tree,
+      parent_host,
+      cur_anchor,
+      old_children[j],
+      next_specs[j],
+      true,
+      j,
+      next_len,
+    )
     next_live[j] = Some(settled)
     if settled.portal_target is None {
       match first_host_node(settled) {
@@ -1893,25 +2257,5 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
       None => ()
     }
   }
-  let mut any_pos = false
-  for i, child in old_children {
-    child.row_index = i
-    child.sibling_count = next_len
-    if child.position is Some(_) {
-      any_pos = true
-    }
-  }
-  if any_pos {
-    tree.graph.batch(fn() {
-      for i, child in old_children {
-        match child.position {
-          Some(pos) => {
-            ignore(pos.index_sig.set(i))
-            ignore(pos.count_sig.set(next_len))
-          }
-          None => ()
-        }
-      }
-    })
-  }
+  sync_row_positions(tree, old_children, next_len)
 }

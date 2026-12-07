@@ -106,11 +106,12 @@ pub struct ReconcilerHost[Node, Kind, Prop, Ev] {
     ArrayView[(String, (Ev) -> Unit)],
   ) -> Bool
   node_id : ((Node) -> Int32)?
+  will_unmount : ((Node) -> Bool)?
 }
 
 ///|
 /// Construct a `ReconcilerHost` with sensible no-op defaults for optional hooks
-/// (`insert_slot`, `set_events`, `blur`, `begin_commit`, `end_commit`, `is_controlled_prop`, `is_virtual`, `node_id`).
+/// (`insert_slot`, `set_events`, `blur`, `begin_commit`, `end_commit`, `is_controlled_prop`, `is_virtual`, `node_id`, `will_unmount`).
 pub fn[Node, Kind, Prop, Ev] ReconcilerHost::make(
   create~ : (Kind) -> Node,
   insert_before~ : (Node, Node, Node?) -> Unit,
@@ -133,6 +134,7 @@ pub fn[Node, Kind, Prop, Ev] ReconcilerHost::make(
     ArrayView[(String, (Ev) -> Unit)],
   ) -> Bool = fn(_, _, _, _) { false },
   node_id? : (Node) -> Int32,
+  will_unmount? : (Node) -> Bool,
 ) -> ReconcilerHost[Node, Kind, Prop, Ev] {
   let slot_fn = match insert_slot {
     Some(f) => f
@@ -154,5 +156,6 @@ pub fn[Node, Kind, Prop, Ev] ReconcilerHost::make(
     is_controlled_prop,
     is_virtual,
     node_id,
+    will_unmount,
   }
 }

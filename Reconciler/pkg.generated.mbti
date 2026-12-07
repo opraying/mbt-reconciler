@@ -40,6 +40,7 @@ pub fn[Kind, Prop, Ev] MockHost::children_of(Self[Kind, Prop, Ev], Int32) -> Arr
 pub fn[Kind, Prop, Ev] MockHost::commits(Self[Kind, Prop, Ev]) -> Int32
 pub fn[Kind, Prop, Ev] MockHost::destroyed_ids(Self[Kind, Prop, Ev]) -> Array[Int32]
 pub fn[Kind, Prop, Ev] MockHost::event_binds(Self[Kind, Prop, Ev]) -> Int32
+pub fn[Kind, Prop, Ev] MockHost::event_names_of(Self[Kind, Prop, Ev], Int32) -> Array[String]
 pub fn[Kind, Prop, Ev] MockHost::kind_of(Self[Kind, Prop, Ev], Int32) -> Kind?
 pub fn[Kind, Prop, Ev] MockHost::live_node_count(Self[Kind, Prop, Ev]) -> Int32
 pub fn[Kind, Prop, Ev] MockHost::moves(Self[Kind, Prop, Ev]) -> Int32
@@ -50,7 +51,7 @@ pub fn[Kind, Prop, Ev] MockHost::prop_writes(Self[Kind, Prop, Ev]) -> Int32
 pub fn[Kind, Prop, Ev] MockHost::reset_counters(Self[Kind, Prop, Ev]) -> Unit
 pub fn[Kind, Prop, Ev] MockHost::root_id(Self[Kind, Prop, Ev]) -> Int32
 pub fn[Kind, Prop, Ev] MockHost::slot_of(Self[Kind, Prop, Ev], Int32) -> String?
-pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(Self[Kind, Prop, Ev], is_controlled_prop? : (Kind, String) -> Bool, is_virtual? : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool) -> ReconcilerHost[Int32, Kind, Prop, Ev]
+pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(Self[Kind, Prop, Ev], is_controlled_prop? : (Kind, String) -> Bool, is_virtual? : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool, will_unmount? : (Int32) -> Bool) -> ReconcilerHost[Int32, Kind, Prop, Ev]
 
 pub struct ReconcilerHost[Node, Kind, Prop, Ev] {
   create : (Kind) -> Node
@@ -67,8 +68,9 @@ pub struct ReconcilerHost[Node, Kind, Prop, Ev] {
   is_controlled_prop : (Kind, String) -> Bool
   is_virtual : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool
   node_id : ((Node) -> Int32)?
+  will_unmount : ((Node) -> Bool)?
 }
-pub fn[Node, Kind, Prop, Ev] ReconcilerHost::make(create~ : (Kind) -> Node, insert_before~ : (Node, Node, Node?) -> Unit, remove~ : (Node, Node) -> Unit, destroy~ : (Node) -> Unit, set_prop~ : (Node, String, Prop) -> Unit, remove_prop~ : (Node, String) -> Unit, insert_slot? : (Node, String, Node, Node?) -> Unit, set_events? : (Node, ArrayView[(String, (Ev) -> Unit)]) -> Unit, blur? : (Node) -> Unit, begin_commit? : () -> Unit, end_commit? : () -> Unit, is_controlled_prop? : (Kind, String) -> Bool, is_virtual? : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool, node_id? : (Node) -> Int32) -> Self[Node, Kind, Prop, Ev]
+pub fn[Node, Kind, Prop, Ev] ReconcilerHost::make(create~ : (Kind) -> Node, insert_before~ : (Node, Node, Node?) -> Unit, remove~ : (Node, Node) -> Unit, destroy~ : (Node) -> Unit, set_prop~ : (Node, String, Prop) -> Unit, remove_prop~ : (Node, String) -> Unit, insert_slot? : (Node, String, Node, Node?) -> Unit, set_events? : (Node, ArrayView[(String, (Ev) -> Unit)]) -> Unit, blur? : (Node) -> Unit, begin_commit? : () -> Unit, end_commit? : () -> Unit, is_controlled_prop? : (Kind, String) -> Bool, is_virtual? : (Kind, ArrayView[(String, Prop)], ArrayView[(String, () -> Prop?)], ArrayView[(String, (Ev) -> Unit)]) -> Bool, node_id? : (Node) -> Int32, will_unmount? : (Node) -> Bool) -> Self[Node, Kind, Prop, Ev]
 
 pub struct RowPosition {
   // private fields

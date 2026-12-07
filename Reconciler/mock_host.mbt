@@ -176,6 +176,18 @@ pub fn[Kind, Prop, Ev] MockHost::reset_counters(
 }
 
 ///|
+/// Return the event names currently bound to `node`.
+pub fn[Kind, Prop, Ev] MockHost::event_names_of(
+  self : MockHost[Kind, Prop, Ev],
+  node : Int32,
+) -> Array[String] {
+  match self.events.get(node) {
+    Some(evs) => evs.map(fn(p) { p.0 })
+    None => []
+  }
+}
+
+///|
 /// Build a `ReconcilerHost[Int32, Kind, Prop, Ev]` backed by this `MockHost`.
 pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(
   self : MockHost[Kind, Prop, Ev],
@@ -186,6 +198,7 @@ pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(
     ArrayView[(String, () -> Prop?)],
     ArrayView[(String, (Ev) -> Unit)],
   ) -> Bool = fn(_, _, _, _) { false },
+  will_unmount? : (Int32) -> Bool,
 ) -> ReconcilerHost[Int32, Kind, Prop, Ev] {
   ReconcilerHost::make(
     create=fn(kind) {
@@ -296,5 +309,6 @@ pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(
     is_controlled_prop~,
     is_virtual~,
     node_id=fn(id) { id },
+    will_unmount?,
   )
 }
