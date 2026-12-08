@@ -10,8 +10,8 @@ if [[ -z "${MOON_HOME:-}" && -d "${REPO_ROOT}/../../mbt-platforms/local-registry
 fi
 unset MOON_REGISTRY_API MOONCAKES_REGISTRY
 
-echo "==> 1. moon fmt check"
-moon fmt --check
+echo "==> 1. moonfmt (tracked MoonBit sources, scripts/check-fmt.sh)"
+./scripts/check-fmt.sh
 
 echo "==> 2. 0-warning check (native + js)"
 moon check --deny-warn --target native
