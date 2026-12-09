@@ -188,6 +188,43 @@ pub fn[Kind, Prop, Ev] MockHost::event_names_of(
 }
 
 ///|
+/// Shared body of the mock `insert_before` / `insert_slot`: (re)insert
+/// `child` under `parent` before `anchor` (appending when the anchor is
+/// absent), removing any previous occurrence first.
+fn[Kind, Prop, Ev] MockHost::move_child(
+  self : MockHost[Kind, Prop, Ev],
+  parent : Int32,
+  child : Int32,
+  anchor : Int32?,
+) -> Unit {
+  let list = self.children.get(parent).unwrap_or([])
+  // Remove existing occurrence if moving within same parent.
+  for i = 0; i < list.length(); i = i + 1 {
+    if list[i] == child {
+      ignore(list.remove(i))
+      break
+    }
+  }
+  match anchor {
+    Some(a) => {
+      let mut inserted = false
+      for i = 0; i < list.length(); i = i + 1 {
+        if list[i] == a {
+          list.insert(i, child)
+          inserted = true
+          break
+        }
+      }
+      if !inserted {
+        list.push(child)
+      }
+    }
+    None => list.push(child)
+  }
+  self.children[parent] = list
+}
+
+///|
 /// Build a `ReconcilerHost[Int32, Kind, Prop, Ev]` backed by this `MockHost`.
 pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(
   self : MockHost[Kind, Prop, Ev],
@@ -212,59 +249,12 @@ pub fn[Kind, Prop, Ev] MockHost::to_reconciler_host(
     },
     insert_before=fn(parent, child, anchor) {
       self.move_count += 1
-      let list = self.children.get(parent).unwrap_or([])
-      // Remove existing occurrence if moving within same parent.
-      for i = 0; i < list.length(); i = i + 1 {
-        if list[i] == child {
-          ignore(list.remove(i))
-          break
-        }
-      }
-      match anchor {
-        Some(a) => {
-          let mut inserted = false
-          for i = 0; i < list.length(); i = i + 1 {
-            if list[i] == a {
-              list.insert(i, child)
-              inserted = true
-              break
-            }
-          }
-          if !inserted {
-            list.push(child)
-          }
-        }
-        None => list.push(child)
-      }
-      self.children[parent] = list
+      self.move_child(parent, child, anchor)
     },
     insert_slot=fn(parent, slot_name, child, anchor) {
       self.slots[child] = slot_name
       self.move_count += 1
-      let list = self.children.get(parent).unwrap_or([])
-      for i = 0; i < list.length(); i = i + 1 {
-        if list[i] == child {
-          ignore(list.remove(i))
-          break
-        }
-      }
-      match anchor {
-        Some(a) => {
-          let mut inserted = false
-          for i = 0; i < list.length(); i = i + 1 {
-            if list[i] == a {
-              list.insert(i, child)
-              inserted = true
-              break
-            }
-          }
-          if !inserted {
-            list.push(child)
-          }
-        }
-        None => list.push(child)
-      }
-      self.children[parent] = list
+      self.move_child(parent, child, anchor)
     },
     remove=fn(parent, child) {
       match self.children.get(parent) {
