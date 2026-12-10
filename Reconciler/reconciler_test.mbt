@@ -565,7 +565,7 @@ test "ref_name registry tracks mount, rename, elision, park/revive, and unmount"
   assert_eq(mock.kind_of(box_id), Some("vwrap"))
   assert_eq(mock.kind_of(search_id), Some("input"))
 
-  // Elide `vwrap` -> "box" ref disappears, child "search" ref stays intact!
+  // Dropping props while keeping `ref_name` keeps `vwrap` materialized (B-P0-03).
   tree.reconcile(
     @Reconciler.SpecNode::make("root", children=[
       @Reconciler.SpecNode::make(
@@ -579,7 +579,35 @@ test "ref_name registry tracks mount, rename, elision, park/revive, and unmount"
       ),
     ]),
   )
+  assert_eq(tree.node_by_ref("box"), Some(box_id))
+  assert_eq(tree.node_by_ref("search"), Some(search_id))
+
+  // Rename ref on materialized `vwrap`.
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make(
+        "vwrap",
+        key="w",
+        ref_name="box2",
+        keep_alive=true,
+        children=[
+          @Reconciler.SpecNode::make("input", key="in", ref_name="search"),
+        ],
+      ),
+    ]),
+  )
   assert_eq(tree.node_by_ref("box"), None)
+  assert_eq(tree.node_by_ref("box2"), Some(box_id))
+
+  // Dropping `ref_name` allows `vwrap` to elide -> "box2" ref disappears, child "search" ref stays intact!
+  tree.reconcile(
+    @Reconciler.SpecNode::make("root", children=[
+      @Reconciler.SpecNode::make("vwrap", key="w", keep_alive=true, children=[
+        @Reconciler.SpecNode::make("input", key="in", ref_name="search"),
+      ]),
+    ]),
+  )
+  assert_eq(tree.node_by_ref("box2"), None)
   assert_eq(tree.node_by_ref("search"), Some(search_id))
 
   // Park `vwrap` -> child "search" ref is unregistered while offscreen!
@@ -589,15 +617,9 @@ test "ref_name registry tracks mount, rename, elision, park/revive, and unmount"
   // Revive -> child "search" ref returns with exact same host node ID!
   tree.reconcile(
     @Reconciler.SpecNode::make("root", children=[
-      @Reconciler.SpecNode::make(
-        "vwrap",
-        key="w",
-        ref_name="box",
-        keep_alive=true,
-        children=[
-          @Reconciler.SpecNode::make("input", key="in", ref_name="search"),
-        ],
-      ),
+      @Reconciler.SpecNode::make("vwrap", key="w", keep_alive=true, children=[
+        @Reconciler.SpecNode::make("input", key="in", ref_name="search"),
+      ]),
     ]),
   )
   assert_eq(tree.node_by_ref("search"), Some(search_id))
@@ -762,18 +784,23 @@ test "on_mount runs on materialization, survives keep_alive park, cleans up on e
       fn() { log.push("cleanup:" + label + ":" + id.to_string()) }
     }
   }
-  let make_tab = fn(k : String, with_bg : Bool) {
-    let props : Array[(String, String)] = if with_bg {
+  let make_tab = fn(k : String, materialized : Bool) {
+    let props : Array[(String, String)] = if materialized {
       [("bg", "blue")]
     } else {
       []
+    }
+    let on_mount : ((Int32) -> () -> Unit)? = if materialized {
+      Some(mount_hook(k))
+    } else {
+      None
     }
     @Reconciler.SpecNode::make(
       "box",
       key=k,
       keep_alive=true,
       props~,
-      on_mount=mount_hook(k),
+      on_mount?,
       children=[
         @Reconciler.SpecNode::make(
           "leaf",
@@ -855,8 +882,7 @@ test "tab_index focus_order sorts positive ranks before 0, skips negative, elide
       ),
       @Reconciler.SpecNode::make(
         "box",
-        key="vwrap",
-        tab_index=1, // virtual container is elided, must not appear
+        key="vwrap", // virtual container without tab_index is elided, must not appear
         children=[
           @Reconciler.SpecNode::make(
             "input",

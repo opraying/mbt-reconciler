@@ -1,7 +1,8 @@
 ///|
-/// Whitebox parity tests. The first part is a verbatim copy of
-/// `Reconciler/reconciler.mbt` at 0.1.3 (292ea13) with its private items
-/// prefixed `ref_` / `Ref`, kept as the behavioral oracle.
+/// Whitebox parity tests. The first part is the unoptimized reference oracle
+/// (prefixed `ref_` / `Ref`, derived from `Reconciler/reconciler.mbt` at 0.1.3
+/// with the `B-P0-03` virtual-guard and `B-P0-04` elision `will_unmount` fixes)
+/// to verify op-for-op parity of all fast-path optimizations.
 
 ///|
 priv struct RefLiveNode[Node, Kind, Prop, Ev] {
@@ -1144,6 +1145,26 @@ fn[Node, Kind, Prop, Ev] ref_insert_node_in_host(
 }
 
 ///|
+fn[Node, Kind, Prop, Ev] ref_is_spec_virtual(
+  tree : RefLiveTree[Node, Kind, Prop, Ev],
+  spec : SpecNode[Node, Kind, Prop, Ev],
+) -> Bool {
+  if spec.ref_name is Some(_) ||
+    spec.tab_index is Some(_) ||
+    spec.on_mount is Some(_) ||
+    spec.slot is Some(_) ||
+    spec.portal_target is Some(_) {
+    return false
+  }
+  (tree.host.is_virtual)(
+    spec.kind,
+    spec.props[:],
+    spec.dyn_props[:],
+    spec.events[:],
+  )
+}
+
+///|
 fn[Node : Eq, Kind, Prop : Eq, Ev] ref_mount_node(
   tree : RefLiveTree[Node, Kind, Prop, Ev],
   parent_host : Node,
@@ -1160,12 +1181,7 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] ref_mount_node(
     Some(_) => None
     None => anchor
   }
-  let virtual_elided = (tree.host.is_virtual)(
-    spec.kind,
-    spec.props[:],
-    spec.dyn_props[:],
-    spec.events[:],
-  )
+  let virtual_elided = ref_is_spec_virtual(tree, spec)
   let host_node : Node? = if virtual_elided {
     None
   } else {
@@ -1441,12 +1457,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_patch_node(
     Some(_) => None
     None => anchor
   }
-  let next_virtual = (tree.host.is_virtual)(
-    next.kind,
-    next.props[:],
-    next.dyn_props[:],
-    next.events[:],
-  )
+  let next_virtual = ref_is_spec_virtual(tree, next)
   let old_virtual = old.host_node is None
 
   if old_virtual && !next_virtual {
@@ -1494,7 +1505,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_patch_node(
   }
 
   if !old_virtual && next_virtual {
-    // In-place elision: reparent existing children out to `effective_parent`, then destroy the wrapper node!
+    // In-place elision: reparent existing children out to `effective_parent`, then retire or destroy the wrapper node!
     let hnode = old.host_node.unwrap()
     ref_unregister_ref(tree, old.ref_name, Some(hnode))
     old.ref_name = next.ref_name
@@ -1518,14 +1529,25 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_patch_node(
       None => ()
     }
     old.props.clear()
+    let had_events = !old.events.is_empty() || !old.event_names.is_empty()
     old.events.clear()
     old.event_names = []
     old.controlled_wanted.clear()
     old.controlled_actual.clear()
     ref_unindex_host_node(tree, hnode)
-    (tree.host.remove)(effective_parent, hnode)
-    (tree.host.destroy)(hnode)
     old.host_node = None
+    let node_retired = match tree.host.will_unmount {
+      Some(hook) => hook(hnode)
+      None => false
+    }
+    if node_retired {
+      if had_events {
+        (tree.host.set_events)(hnode, [][:])
+      }
+    } else {
+      (tree.host.remove)(effective_parent, hnode)
+      (tree.host.destroy)(hnode)
+    }
     ref_reconcile_children(
       tree,
       effective_parent,
@@ -1591,12 +1613,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
     Some(_) => None
     None => cur_anchor
   }
-  let next_virtual = (tree.host.is_virtual)(
-    spec.kind,
-    spec.props[:],
-    spec.dyn_props[:],
-    spec.events[:],
-  )
+  let next_virtual = ref_is_spec_virtual(tree, spec)
   match (parked.host_node, next_virtual) {
     (Some(hnode), true) => {
       // Revived materialized node elides immediately: reparent children out without attaching `hnode` first.
@@ -1611,9 +1628,6 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
         effective_anchor,
       )
       ref_attach_nested_portals(tree, parked)
-      for c in parked.children {
-        ref_register_refs_recursive(tree, c)
-      }
       ref_unpark_owners_recursive(parked)
       if tree.focused == Some(hnode) {
         (tree.host.blur)(hnode)
@@ -1640,6 +1654,10 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
         parked,
         spec.children[:],
       )
+      for c in parked.children {
+        ref_register_refs_recursive(tree, c)
+      }
+      parked.last_spec = Some(spec)
       parked
     }
     (None, false) => {
@@ -1654,9 +1672,6 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
       ref_index_host_node(tree, parked, hnode)
       parked.ref_name = spec.ref_name
       ref_register_ref(tree, parked.ref_name, Some(hnode))
-      for c in parked.children {
-        ref_register_refs_recursive(tree, c)
-      }
       ref_dispose_dyn_owner(parked)
       ref_apply_props_diff(tree, parked, spec.props[:], spec.dyn_props[:])
       ref_bind_dyn_props(tree, parked, spec.dyn_props[:])
@@ -1676,15 +1691,22 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
         None => ()
       }
       ref_reconcile_children(tree, hnode, None, parked, spec.children[:])
+      for c in parked.children {
+        ref_register_refs_recursive(tree, c)
+      }
+      parked.last_spec = Some(spec)
       parked
     }
     _ => {
       ref_attach_physical(tree, parent_host, parked, cur_anchor)
-      ref_register_refs_recursive(tree, parked)
+      if parked.ref_name == spec.ref_name {
+        ref_register_ref(tree, parked.ref_name, parked.host_node)
+      }
       ref_unpark_owners_recursive(parked)
       let (patched, _) = ref_patch_node(
         tree, parent_host, cur_anchor, parked, spec, true, row_index, sibling_count,
       )
+      ref_register_refs_recursive(tree, patched)
       patched
     }
   }
