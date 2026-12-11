@@ -116,8 +116,8 @@ fn[K] slice_keys_range(
   if n == 0 || end <= start {
     return keys[0:0]
   }
-  let lo = start.clamp(min=0, max=n)
-  let hi = end.clamp(min=lo, max=n)
+  let lo = @ReconcilerKernel.clamp_to_range(start, 0, n)
+  let hi = @ReconcilerKernel.clamp_to_range(end, lo, n)
   keys[lo:hi]
 }
 
@@ -392,5 +392,5 @@ pub fn is_quiet_frame(
   reconcile_mutations~ : Int32 = 0,
   pending_patches~ : Int32 = 0,
 ) -> Bool {
-  reconcile_mutations == 0 && pending_patches == 0
+  @ReconcilerKernel.quiet_frame_check(reconcile_mutations, pending_patches)
 }

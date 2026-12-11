@@ -653,6 +653,19 @@ fn[Node, Kind, Prop, Ev] ref_unpark_owners_recursive(
 }
 
 ///|
+fn[Node, Kind, Prop, Ev] ref_resume_dyn_owners_recursive(
+  live : RefLiveNode[Node, Kind, Prop, Ev],
+) -> Unit {
+  match live.dyn_owner {
+    Some(owner) => owner.unpark()
+    None => ()
+  }
+  for c in live.children {
+    ref_resume_dyn_owners_recursive(c)
+  }
+}
+
+///|
 fn[Node, Kind, Prop, Ev] ref_count_kept_recursive(
   live : RefLiveNode[Node, Kind, Prop, Ev],
 ) -> Int32 {
@@ -683,6 +696,13 @@ fn[Node, Kind, Prop, Ev] ref_evict_kept_recursive(
   }
   for c in live.children {
     count += ref_evict_kept_recursive(tree, c, key)
+  }
+  let parked : Array[RefLiveNode[Node, Kind, Prop, Ev]] = []
+  for _, k in live.kept {
+    parked.push(k)
+  }
+  for k in parked {
+    count += ref_evict_kept_recursive(tree, k, key)
   }
   count
 }
@@ -1658,6 +1678,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
         ref_register_refs_recursive(tree, c)
       }
       parked.last_spec = Some(spec)
+      ref_resume_dyn_owners_recursive(parked)
       parked
     }
     (None, false) => {
@@ -1695,6 +1716,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
         ref_register_refs_recursive(tree, c)
       }
       parked.last_spec = Some(spec)
+      ref_resume_dyn_owners_recursive(parked)
       parked
     }
     _ => {
@@ -1707,6 +1729,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_revive_kept_node(
         tree, parent_host, cur_anchor, parked, spec, true, row_index, sibling_count,
       )
       ref_register_refs_recursive(tree, patched)
+      ref_resume_dyn_owners_recursive(patched)
       patched
     }
   }

@@ -20,8 +20,12 @@ fn FuzzRng::next_bool(self : FuzzRng) -> Bool {
 }
 
 ///|
-fn run_reconciler_fuzz(auto_flush : Bool, generations : Int32, seed : UInt32) -> Unit {
-  let rng : FuzzRng = { state: seed }
+fn run_reconciler_fuzz(
+  auto_flush : Bool,
+  generations : Int32,
+  seed : UInt32,
+) -> Unit {
+  let rng : FuzzRng = { state: seed, }
   let g = @Reactive.Graph::new()
   let sigs = [g.signal(0), g.signal(1), g.signal(2), g.signal(3)]
 
@@ -124,14 +128,17 @@ fn run_reconciler_fuzz(auto_flush : Bool, generations : Int32, seed : UInt32) ->
       let s = sigs[si]
       let bias = rng.next_int(10)
       dyn_props.push(
-        ("d", fn() {
-          let x = s.get() + bias
-          if x % 4 == 0 {
-            None
-          } else {
-            Some("d-\{x}")
-          }
-        }),
+        (
+          "d",
+          fn() {
+            let x = s.get() + bias
+            if x % 4 == 0 {
+              None
+            } else {
+              Some("d-\{x}")
+            }
+          },
+        ),
       )
       let x = s.peek() + bias
       if x % 4 != 0 {
@@ -181,7 +188,13 @@ fn run_reconciler_fuzz(auto_flush : Bool, generations : Int32, seed : UInt32) ->
   }
 
   let (init_spec, init_expected) = gen_tree()
-  let tree = @Reconciler.LiveTree::mount(0, host, init_spec, graph=g, auto_flush~)
+  let tree = @Reconciler.LiveTree::mount(
+    0,
+    host,
+    init_spec,
+    graph=g,
+    auto_flush~,
+  )
   let mut expected = init_expected
 
   fn verify_parity(root_hid : Int32) -> Unit {

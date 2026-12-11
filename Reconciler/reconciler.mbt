@@ -747,6 +747,27 @@ fn[Node, Kind, Prop, Ev] unpark_owners_recursive(
 }
 
 ///|
+/// Resume dyn-prop owners left parked by `park_owners_recursive` whose
+/// revive patch took a `physical_equal` fast path (reused `SpecNode`
+/// object) and therefore skipped the dispose+rebind in `patch_node`.
+/// Called only after revive patching completes: owners that were rebound
+/// are fresh and clean (unpark is a no-op flush), while fast-pathed owners
+/// flush the updates deferred while parked with their (still current)
+/// closure. Stale closures of rebound nodes were already disposed during
+/// patching, so they never flush.
+fn[Node, Kind, Prop, Ev] resume_dyn_owners_recursive(
+  live : LiveNode[Node, Kind, Prop, Ev],
+) -> Unit {
+  match live.dyn_owner {
+    Some(owner) => owner.unpark()
+    None => ()
+  }
+  for c in live.children {
+    resume_dyn_owners_recursive(c)
+  }
+}
+
+///|
 fn[Node, Kind, Prop, Ev] count_kept_recursive(
   live : LiveNode[Node, Kind, Prop, Ev],
 ) -> Int32 {
@@ -784,6 +805,18 @@ fn[Node, Kind, Prop, Ev] evict_kept_recursive(
   }
   for c in live.children {
     count += evict_kept_recursive(tree, c, key)
+  }
+  // Parked subtrees are not reachable via `children`, but `kept_count`
+  // counts them (including kept entries nested inside parked subtrees),
+  // so eviction must search parked subtrees too.
+  if live.kept is Some(kept) {
+    let parked : Array[LiveNode[Node, Kind, Prop, Ev]] = []
+    for _, k in kept {
+      parked.push(k)
+    }
+    for k in parked {
+      count += evict_kept_recursive(tree, k, key)
+    }
   }
   count
 }
@@ -1056,7 +1089,14 @@ fn[Node, Kind, Prop, Ev] enqueue_dyn_patch(
   let slots = match live.pending_slots {
     Some(a) if slot < a.length() => a
     prev => {
-      let a = Array::make(slot + 1, -1)
+      let old_len = match prev {
+        Some(p) => p.length()
+        None => 0
+      }
+      let a = Array::make(
+        @ReconcilerKernel.pending_slot_capacity(slot, old_len),
+        -1,
+      )
       if prev is Some(p) {
         for i, v in p {
           a[i] = v
@@ -1887,6 +1927,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
         register_refs_recursive(tree, c)
       }
       parked.last_spec = Some(spec)
+      resume_dyn_owners_recursive(parked)
       parked
     }
     (None, false) => {
@@ -1925,6 +1966,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
         register_refs_recursive(tree, c)
       }
       parked.last_spec = Some(spec)
+      resume_dyn_owners_recursive(parked)
       parked
     }
     _ => {
@@ -1937,6 +1979,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
         tree, parent_host, cur_anchor, parked, spec, true, row_index, sibling_count,
       )
       register_refs_recursive(tree, patched)
+      resume_dyn_owners_recursive(patched)
       patched
     }
   }
@@ -1953,7 +1996,12 @@ fn[Node, Kind, Prop, Ev] sync_row_positions(
 ) -> Unit {
   let mut any_pos_changed = false
   for i, child in children {
-    if child.row_index != i || child.sibling_count != next_len {
+    if @ReconcilerKernel.row_position_stale(
+        child.row_index,
+        i,
+        child.sibling_count,
+        next_len,
+      ) {
       child.row_index = i
       child.sibling_count = next_len
       if child.position is Some(_) {
@@ -2131,7 +2179,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
               },
             )
           }
-          let off = new_start - old_start + delta
+          let off = @ReconcilerKernel.realign_tail_offset(old_end, new_end)
           let mut oi = old_end
           while oi > oi_lo &&
                 old_children[oi - 1].key == next_specs[oi - 1 + off].key {
@@ -2161,8 +2209,12 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
     check_head = !check_head
   }
 
+  let diff_case = @ReconcilerKernel.diff_case_code(
+    old_start, old_end, new_start, new_end,
+  )
+
   // Case 1: Steady-state 1-to-1 key match (empty edit window, zero temp allocations).
-  if old_start == old_end && new_start == new_end {
+  if diff_case == 0 {
     let mut cur_anchor = tail_anchor
     for j = next_len - 1; j >= 0; j = j - 1 {
       let settled = patch_node(
@@ -2182,7 +2234,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   }
 
   // Case 2: Pure insertion window (zero hash map, zero LIS).
-  if old_start == old_end {
+  if diff_case == 1 {
     let next_live : Array[LiveNode[Node, Kind, Prop, Ev]?] = Array::make(
       next_len,
       None,
@@ -2223,7 +2275,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   }
 
   // Case 3: Pure deletion window (zero hash map, zero LIS).
-  if new_start == new_end {
+  if diff_case == 2 {
     for i = old_start; i < old_end; i = i + 1 {
       let old_c = old_children[i]
       match old_c.key {
@@ -2252,8 +2304,8 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
 
   // Case 4: Local middle edit window [old_start..old_end) -> [new_start..new_end).
   // Index ONLY the local old window preserving FIFO order for duplicate keys.
-  let mid_old_len = old_end - old_start
-  let mid_new_len = new_end - new_start
+  let mid_old_len = @ReconcilerKernel.window_len(old_start, old_end)
+  let mid_new_len = @ReconcilerKernel.window_len(new_start, new_end)
   let keyed_old : Map[String, Int32] = Map([], capacity=mid_old_len)
   let mut dup_old : Map[String, Array[Int32]]? = None
   for li = 0; li < mid_old_len; li = li + 1 {

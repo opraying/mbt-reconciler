@@ -1,0 +1,46 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/reconciler/ReconcilerKernel"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn clamp_to_range(Int32, Int32, Int32) -> Int32
+
+pub fn diff_case_code(Int32, Int32, Int32, Int32) -> Int32
+
+pub fn increasing_nonneg_run(ReadOnlyArray[Int32]) -> Bool
+
+pub fn lifecycle_laws_check(Int32, Int32) -> Bool
+
+pub fn lifecycle_next(Int32, Int32) -> Int32
+
+pub fn lis_tail_lower_bound(ReadOnlyArray[Int32], Int32) -> Int32
+
+pub fn matched_index_in_window(Int32, Int32, Int32) -> Bool
+
+pub fn move_plan(Int32, Int32) -> MovePlan
+
+pub fn pending_slot_capacity(Int32, Int32) -> Int32
+
+pub fn quiet_frame_check(Int32, Int32) -> Bool
+
+pub fn realign_tail_offset(Int32, Int32) -> Int32
+
+pub fn row_position_stale(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn window_len(Int32, Int32) -> Int32
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct MovePlan {
+  moves : Int32
+  stay : Int32
+}
+
+// Type aliases
+
+// Traits

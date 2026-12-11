@@ -25,7 +25,10 @@ echo "==> 4. tests (release: native + js)"
 moon test --release --target native
 moon test --release --target js
 
-echo "==> 5. consumer SDK tarball & standalone check"
+echo "==> 5. formal verification (moon prove: ReconcilerKernel)"
+./scripts/verify-prove.sh ReconcilerKernel
+
+echo "==> 6. consumer SDK tarball & standalone check"
 ./scripts/pack-sdk.sh --check
 ./scripts/test-sdk-consumer.sh
 

@@ -1,0 +1,8 @@
+// Ring-0 formally verified keyed-diff, move-plan/LIS, lifecycle, and patch-ordering kernel for `opraying/reconciler` (`moon prove`, `native+js`, zero FFI).
+
+import {
+}
+
+supported_targets = "native+js"
+
+proof_enabled = true

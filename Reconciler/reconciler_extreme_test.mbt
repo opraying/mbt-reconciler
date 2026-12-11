@@ -76,7 +76,9 @@ test "extreme load: 10000 keyed items reverse, shuffle, 50% filter, restore, and
     node_id=fn(id) { id },
   )
 
-  fn make_list(ids : Array[Int32]) -> @Reconciler.SpecNode[Int32, Int32, String, Int32] {
+  fn make_list(
+    ids : Array[Int32],
+  ) -> @Reconciler.SpecNode[Int32, Int32, String, Int32] {
     @Reconciler.SpecNode::make(
       0,
       children=ids.map(fn(i) {
@@ -112,10 +114,7 @@ test "extreme load: 10000 keyed items reverse, shuffle, 50% filter, restore, and
   tree.reconcile(make_list(shuf))
   let shuf_kids = children_map.get(root_hid).unwrap()
   assert_eq(shuf_kids.length(), n)
-  assert_eq(
-    props_map.get(shuf_kids[0]).unwrap().get("id"),
-    Some("\{shuf[0]}"),
-  )
+  assert_eq(props_map.get(shuf_kids[0]).unwrap().get("id"), Some("\{shuf[0]}"))
   assert_eq(
     props_map.get(shuf_kids[n - 1]).unwrap().get("id"),
     Some("\{shuf[n - 1]}"),

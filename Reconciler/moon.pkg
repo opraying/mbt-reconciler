@@ -1,5 +1,6 @@
 import {
   "opraying/reactive/Reactive",
+  "opraying/reconciler/ReconcilerKernel",
 }
 
 import {

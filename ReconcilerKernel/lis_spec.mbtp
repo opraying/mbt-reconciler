@@ -1,0 +1,29 @@
+// Formal verification specifications for `ReconcilerKernel` LIS move-plan
+// kernels: strictly-increasing runs of non-negative matched old indices
+// (with `-1` unmatched sentinels skipped, mirroring
+// `Reactive.longest_increasing_subsequence`) and lower-bound search over
+// ascending LIS tails. Zero axioms.
+
+predicate strictly_increasing_nonneg(arr : ReadOnlyArray[Int]) {
+  ∀ i : Int, ∀ j : Int, 0 <= i && i < j && j < arr.length() && arr[i] >= 0 && arr[j] >= 0 → arr[i] < arr[j]
+}
+
+predicate nonneg_prefix_increasing(arr : ReadOnlyArray[Int], hi : Int) {
+  ∀ i : Int, ∀ j : Int, 0 <= i && i < j && j < hi && arr[i] >= 0 && arr[j] >= 0 → arr[i] < arr[j]
+}
+
+predicate prefix_max_le(arr : ReadOnlyArray[Int], hi : Int, last : Int) {
+  ∀ k : Int, 0 <= k && k < hi && arr[k] >= 0 → arr[k] <= last
+}
+
+predicate sorted_asc(arr : ReadOnlyArray[Int]) {
+  ∀ i : Int, ∀ j : Int, 0 <= i && i <= j && j < arr.length() → arr[i] <= arr[j]
+}
+
+predicate prefix_lt(arr : ReadOnlyArray[Int], hi : Int, v : Int) {
+  ∀ k : Int, 0 <= k && k < hi → arr[k] < v
+}
+
+predicate suffix_ge(arr : ReadOnlyArray[Int], lo : Int, v : Int) {
+  ∀ k : Int, lo <= k && k < arr.length() → arr[k] >= v
+}
