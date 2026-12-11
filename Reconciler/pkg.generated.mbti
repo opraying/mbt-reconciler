@@ -7,13 +7,27 @@ import {
 }
 
 // Values
+pub fn[K : Eq + Hash] classify_flip_quiet(ArrayView[K], ArrayView[K], ArrayView[K], ArrayView[K], mutated_keys? : ArrayView[K]) -> FlipQuietKind
+
+pub fn[K : Eq + Hash] classify_flip_quiet_ranges(ArrayView[K], ArrayView[K], Int32, Int32, Int32, Int32, mutated_keys? : ArrayView[K]) -> FlipQuietKind
+
+pub fn[Node, Kind : Eq, Prop : Eq, Ev] classify_spec_flip_quiet(ArrayView[SpecNode[Node, Kind, Prop, Ev]], ArrayView[SpecNode[Node, Kind, Prop, Ev]], ArrayView[String], ArrayView[String], check_content? : Bool) -> FlipQuietKind
+
+pub fn is_quiet_frame(reconcile_mutations? : Int32, pending_patches? : Int32) -> Bool
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum FlipQuietKind {
+  QuietReset
+  QuietDelta
+}
+
 pub struct LiveTree[Node, Kind, Prop, Ev] {
   // private fields
 }
+pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::classify_list_flip_quiet(Self[Node, Kind, Prop, Ev], Node, ArrayView[SpecNode[Node, Kind, Prop, Ev]], ArrayView[String], ArrayView[String], check_content? : Bool) -> FlipQuietKind
 pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::dispatch_event(Self[Node, Kind, Prop, Ev], Node, String, Ev) -> Bool
 pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::dispose(Self[Node, Kind, Prop, Ev]) -> Unit
 pub fn[Node, Kind, Prop, Ev] LiveTree::evict_kept(Self[Node, Kind, Prop, Ev], String) -> Int32
@@ -21,11 +35,14 @@ pub fn[Node, Kind, Prop : Eq, Ev] LiveTree::flush_patches(Self[Node, Kind, Prop,
 pub fn[Node, Kind, Prop, Ev] LiveTree::focus_order(Self[Node, Kind, Prop, Ev]) -> Array[Node]
 pub fn[Node, Kind, Prop, Ev] LiveTree::focused(Self[Node, Kind, Prop, Ev]) -> Node?
 pub fn[Node, Kind, Prop, Ev] LiveTree::has_pending_patches(Self[Node, Kind, Prop, Ev]) -> Bool
+pub fn[Node, Kind, Prop, Ev] LiveTree::is_quiet_frame(Self[Node, Kind, Prop, Ev]) -> Bool
 pub fn[Node, Kind, Prop, Ev] LiveTree::kept_count(Self[Node, Kind, Prop, Ev]) -> Int32
+pub fn[Node, Kind, Prop, Ev] LiveTree::last_mutation_count(Self[Node, Kind, Prop, Ev]) -> Int32
 pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(Node, ReconcilerHost[Node, Kind, Prop, Ev], SpecNode[Node, Kind, Prop, Ev], graph? : @Reactive.Graph, auto_flush? : Bool) -> Self[Node, Kind, Prop, Ev]
 pub fn[Node, Kind, Prop, Ev] LiveTree::node_by_ref(Self[Node, Kind, Prop, Ev], String) -> Node?
 pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::notify_controlled_change(Self[Node, Kind, Prop, Ev], Node, String, Prop, () -> Unit) -> Unit
 pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::reconcile(Self[Node, Kind, Prop, Ev], SpecNode[Node, Kind, Prop, Ev]) -> Unit
+pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::reconcile_quiet(Self[Node, Kind, Prop, Ev], SpecNode[Node, Kind, Prop, Ev]) -> Bool
 pub fn[Node, Kind, Prop, Ev] LiveTree::root_node(Self[Node, Kind, Prop, Ev]) -> Node?
 pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::row_position(Self[Node, Kind, Prop, Ev], Node) -> RowPosition?
 pub fn[Node, Kind, Prop, Ev] LiveTree::set_focused(Self[Node, Kind, Prop, Ev], Node?) -> Unit

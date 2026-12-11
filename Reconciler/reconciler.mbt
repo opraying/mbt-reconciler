@@ -139,6 +139,7 @@ pub struct LiveTree[Node, Kind, Prop, Ev] {
   // placed the node (remount / materialize / elide). Kept here instead of a
   // returned tuple so patching a node allocates nothing.
   priv mut patch_positioned : Bool
+  priv mut frame_mutations : Int32
 }
 
 ///|
@@ -166,6 +167,7 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(
     focused: None,
     disposed: false,
     patch_positioned: false,
+    frame_mutations: 0,
   }
   tree.in_commit = true
   defer {
@@ -187,6 +189,7 @@ pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::reconcile(
   if self.disposed {
     return
   }
+  self.frame_mutations = 0
   let outer_commit = self.in_commit
   if !outer_commit {
     self.in_commit = true
@@ -233,8 +236,10 @@ pub fn[Node, Kind, Prop : Eq, Ev] LiveTree::flush_patches(
   self : LiveTree[Node, Kind, Prop, Ev],
 ) -> Int32 {
   if self.disposed || self.pending_patches.is_empty() {
+    self.frame_mutations = 0
     return 0
   }
+  self.frame_mutations = 0
   let outer_commit = self.in_commit
   if !outer_commit {
     self.in_commit = true
@@ -486,6 +491,7 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::notify_controlled_change(
           live.syncing = false
         }
         (self.host.set_prop)(node, prop_key, wanted)
+        self.frame_mutations += 1
         controlled_actual_map(live)[prop_key] = wanted
         live.props[prop_key] = wanted
       }
@@ -623,6 +629,7 @@ fn[Node : Eq, Kind, Prop, Ev] blur_if_inside(
     Some(f) =>
       if find_live_by_host(live, f) is Some(_) {
         (tree.host.blur)(f)
+        tree.frame_mutations += 1
         tree.focused = None
       }
     None => ()
@@ -822,6 +829,7 @@ fn[Node, Kind, Prop, Ev] destroy_parked_subtree(
     Some(hnode) => {
       unindex_host_node(tree, hnode)
       (tree.host.destroy)(hnode)
+      tree.frame_mutations += 1
     }
     None => ()
   }
@@ -867,6 +875,7 @@ fn[Node, Kind, Prop, Ev] detach_physical(
     Some(hnode) => {
       detach_nested_portals(tree, live)
       (tree.host.remove)(effective_parent, hnode)
+      tree.frame_mutations += 1
     }
     None =>
       for c in live.children {
@@ -979,6 +988,7 @@ fn[Node, Kind, Prop : Eq, Ev] apply_single_dyn_patch(
           live.syncing = false
         }
         (tree.host.set_prop)(hnode, key, v)
+        tree.frame_mutations += 1
         true
       } else {
         false
@@ -990,6 +1000,7 @@ fn[Node, Kind, Prop : Eq, Ev] apply_single_dyn_patch(
         lazy_remove(live.controlled_wanted, key)
         lazy_remove(live.controlled_actual, key)
         (tree.host.remove_prop)(hnode, key)
+        tree.frame_mutations += 1
         true
       } else {
         lazy_remove(live.controlled_wanted, key)
@@ -1154,6 +1165,7 @@ fn[Node, Kind, Prop : Eq, Ev] apply_props_diff(
         live.syncing = false
       }
       (tree.host.set_prop)(hnode, k, v)
+      tree.frame_mutations += 1
     }
   }
   if !had_props {
@@ -1217,6 +1229,7 @@ fn[Node, Kind, Prop : Eq, Ev] apply_props_diff(
         lazy_remove(live.controlled_wanted, k)
         lazy_remove(live.controlled_actual, k)
         (tree.host.remove_prop)(hnode, k)
+        tree.frame_mutations += 1
       }
     None => ()
   }
@@ -1286,7 +1299,10 @@ fn[Node, Kind, Prop, Ev] sync_events(
   if next_len == 0 && live.event_names.is_empty() {
     if force_host {
       match live.host_node {
-        Some(hnode) => (tree.host.set_events)(hnode, next_events)
+        Some(hnode) => {
+          (tree.host.set_events)(hnode, next_events)
+          tree.frame_mutations += 1
+        }
         None => ()
       }
     }
@@ -1309,7 +1325,10 @@ fn[Node, Kind, Prop, Ev] sync_events(
     }
     if force_host {
       match live.host_node {
-        Some(hnode) => (tree.host.set_events)(hnode, next_events)
+        Some(hnode) => {
+          (tree.host.set_events)(hnode, next_events)
+          tree.frame_mutations += 1
+        }
         None => ()
       }
     }
@@ -1335,7 +1354,10 @@ fn[Node, Kind, Prop, Ev] sync_events(
     live.event_names = names
   }
   match live.host_node {
-    Some(hnode) => (tree.host.set_events)(hnode, next_events)
+    Some(hnode) => {
+      (tree.host.set_events)(hnode, next_events)
+      tree.frame_mutations += 1
+    }
     None => ()
   }
 }
@@ -1348,6 +1370,7 @@ fn[Node, Kind, Prop, Ev] insert_node_in_host(
   child : Node,
   anchor : Node?,
 ) -> Unit {
+  tree.frame_mutations += 1
   match slot {
     Some(s) => (tree.host.insert_slot)(parent_host, s, child, anchor)
     None => (tree.host.insert_before)(parent_host, child, anchor)
@@ -1399,6 +1422,7 @@ fn[Node : Eq, Kind, Prop : Eq, Ev] mount_node(
   let host_node : Node? = if virtual_elided {
     None
   } else {
+    tree.frame_mutations += 1
     Some((tree.host.create)(spec.kind))
   }
   let live : LiveNode[Node, Kind, Prop, Ev] = {
@@ -1525,6 +1549,7 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
   match (tree.focused, live.host_node) {
     (Some(f), Some(hnode)) if f == hnode => {
       (tree.host.blur)(hnode)
+      tree.frame_mutations += 1
       tree.focused = None
     }
     _ => ()
@@ -1557,6 +1582,7 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
         lazy_clear(live.events)
         live.event_names = no_event_names
         (tree.host.set_events)(hnode, [][:])
+        tree.frame_mutations += 1
       } else {
         lazy_clear(live.events)
         live.event_names = no_event_names
@@ -1569,6 +1595,7 @@ fn[Node : Eq, Kind, Prop, Ev] unmount_node(
       if !node_retired {
         (tree.host.remove)(effective_parent, hnode)
         (tree.host.destroy)(hnode)
+        tree.frame_mutations += 1
       }
     }
     None => {
@@ -1619,6 +1646,7 @@ fn[Node, Kind, Prop, Ev] reparent_live_children(
     match c.host_node {
       Some(hnode) => {
         (tree.host.remove)(old_parent, hnode)
+        tree.frame_mutations += 1
         insert_node_in_host(tree, new_parent, c.slot, hnode, anchor)
       }
       None =>
@@ -1676,6 +1704,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
     old.row_index = row_index
     old.sibling_count = sibling_count
     let hnode = (tree.host.create)(next.kind)
+    tree.frame_mutations += 1
     let insert_anchor = if in_place {
       match first_host_node(old) {
         Some(n) => Some(n)
@@ -1720,6 +1749,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
     // Only blur if the wrapper itself held focus (children remain mounted!).
     if tree.focused == Some(hnode) {
       (tree.host.blur)(hnode)
+      tree.frame_mutations += 1
       tree.focused = None
     }
     run_mount_cleanup(old)
@@ -1740,10 +1770,12 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_node(
     if node_retired {
       if had_events {
         (tree.host.set_events)(hnode, [][:])
+        tree.frame_mutations += 1
       }
     } else {
       (tree.host.remove)(effective_parent, hnode)
       (tree.host.destroy)(hnode)
+      tree.frame_mutations += 1
     }
     reconcile_children(
       tree,
@@ -1842,6 +1874,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
       lazy_clear(parked.controlled_actual)
       unindex_host_node(tree, hnode)
       (tree.host.destroy)(hnode)
+      tree.frame_mutations += 1
       parked.host_node = None
       reconcile_children(
         tree,
@@ -1864,6 +1897,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] revive_kept_node(
       parked.sibling_count = sibling_count
       unpark_owners_recursive(parked)
       let hnode = (tree.host.create)(spec.kind)
+      tree.frame_mutations += 1
       parked.host_node = Some(hnode)
       index_host_node(tree, parked, hnode)
       parked.ref_name = spec.ref_name
