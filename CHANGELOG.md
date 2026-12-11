@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## 0.1.6
+
+- Add `FlipQuietKind::{QuietReset, QuietDelta}`, `classify_flip_quiet`, `classify_flip_quiet_ranges`, `classify_spec_flip_quiet`, and `LiveTree::classify_list_flip_quiet` (`Reconciler/list_flip.mbt`) for visible-span FLIP preservation across offscreen mutations.
+- Add `LiveTree::{is_quiet_frame, last_mutation_count, reconcile_quiet}` and host `frame_mutations` tracking (`Reconciler/reconciler.mbt`, `Reconciler/list_flip.mbt`) to skip redundant redraw/present on zero-diff frames.
+
 ## 0.1.5
 
 - Fix `B-P0-03`: prevent `is_virtual` container elision whenever `ref_name`, `tab_index`, `on_mount`, `slot`, or `portal_target` is `Some(_)` across `mount_node`, `patch_node`, and `revive_kept_node` (preserving backwards-compatible `ReconcilerHost::is_virtual` signature).
