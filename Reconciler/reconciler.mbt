@@ -128,7 +128,8 @@ pub struct LiveTree[Node, Kind, Prop, Ev] {
   priv graph : @Reactive.Graph
   priv auto_flush : Bool
   priv mut in_commit : Bool
-  priv pending_patches : Array[PendingPatch[Node, Kind, Prop, Ev]]
+  priv mut pending_patches : Array[PendingPatch[Node, Kind, Prop, Ev]]
+  priv mut pending_scratch : Array[PendingPatch[Node, Kind, Prop, Ev]]
   priv refs : Map[String, Node]
   priv live_by_id : Map[Int32, LiveNode[Node, Kind, Prop, Ev]]
   priv mut root_live : LiveNode[Node, Kind, Prop, Ev]?
@@ -158,6 +159,7 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(
     auto_flush,
     in_commit: false,
     pending_patches: [],
+    pending_scratch: [],
     refs: Map([]),
     live_by_id: Map([]),
     root_live: None,
@@ -545,6 +547,9 @@ fn[Node, Kind, Prop, Ev] unindex_host_node(
   tree : LiveTree[Node, Kind, Prop, Ev],
   hnode : Node,
 ) -> Unit {
+  if tree.disposed {
+    return
+  }
   match tree.host.node_id {
     Some(id_fn) => tree.live_by_id.remove(id_fn(hnode))
     None => ()
@@ -951,11 +956,18 @@ fn[Node, Kind, Prop : Eq, Ev] apply_single_dyn_patch(
       if is_ctrl {
         controlled_wanted_map(live)[key] = v
       }
+      let prop_changed = match live.props.get(key) {
+        Some(prev) => prev != v
+        None => true
+      }
       let needs_write = if is_ctrl {
-        live.props.get(key) != Some(v) ||
-        lazy_get(live.controlled_actual, key) != Some(v)
+        prop_changed ||
+        (match lazy_get(live.controlled_actual, key) {
+          Some(prev) => prev != v
+          None => true
+        })
       } else {
-        live.props.get(key) != Some(v)
+        prop_changed
       }
       if needs_write {
         live.props[key] = v
@@ -994,7 +1006,8 @@ fn[Node, Kind, Prop : Eq, Ev] drain_pending_patches(
   if tree.pending_patches.is_empty() {
     return 0
   }
-  let snap = tree.pending_patches.copy()
+  let snap = tree.pending_patches
+  tree.pending_patches = tree.pending_scratch
   tree.pending_patches.clear()
   for p in snap {
     clear_pending_slots(p.live)
@@ -1005,6 +1018,8 @@ fn[Node, Kind, Prop : Eq, Ev] drain_pending_patches(
       applied += 1
     }
   }
+  snap.clear()
+  tree.pending_scratch = snap
   applied
 }
 
@@ -1116,11 +1131,18 @@ fn[Node, Kind, Prop : Eq, Ev] apply_props_diff(
     if is_ctrl {
       controlled_wanted_map(live)[k] = v
     }
+    let prop_changed = match live.props.get(k) {
+      Some(prev) => prev != v
+      None => true
+    }
     let needs_write = if is_ctrl {
-      live.props.get(k) != Some(v) ||
-      lazy_get(live.controlled_actual, k) != Some(v)
+      prop_changed ||
+      (match lazy_get(live.controlled_actual, k) {
+        Some(prev) => prev != v
+        None => true
+      })
     } else {
-      live.props.get(k) != Some(v)
+      prop_changed
     }
     if needs_write {
       live.props[k] = v
@@ -1135,6 +1157,11 @@ fn[Node, Kind, Prop : Eq, Ev] apply_props_diff(
     }
   }
   if !had_props {
+    return
+  }
+  if next_props.length() <= 1 &&
+    next_dyn_props.is_empty() &&
+    live.props.length() == next_props.length() {
     return
   }
   if next_props.length() + next_dyn_props.length() <= 8 &&
@@ -1219,7 +1246,8 @@ fn[Prop] props_covered_by(
         break
       }
     }
-    if !dup && props.contains(k) {
+    if !dup {
+      // Every key in `next_props` was just written into `props` above.
       covered += 1
     }
   }
@@ -2116,7 +2144,6 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
       old_children[j] = settled
       cur_anchor = anchor_before(settled, cur_anchor)
     }
-    sync_row_positions(tree, old_children, next_len)
     return
   }
 
@@ -2193,7 +2220,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   // Index ONLY the local old window preserving FIFO order for duplicate keys.
   let mid_old_len = old_end - old_start
   let mid_new_len = new_end - new_start
-  let keyed_old : Map[String, Int32] = Map([])
+  let keyed_old : Map[String, Int32] = Map([], capacity=mid_old_len)
   let mut dup_old : Map[String, Array[Int32]]? = None
   for li = 0; li < mid_old_len; li = li + 1 {
     let i = old_start + li
