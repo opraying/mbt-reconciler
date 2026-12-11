@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## 0.1.7
+
+- Add `ReconcilerKernel` formal verification (`moon prove`) and fix `keep_alive` dyn-owner revive and nested evict bugs.
+- Align `opraying/reactive@0.1.7`.
+
 ## 0.1.6
 
 - Add `FlipQuietKind::{QuietReset, QuietDelta}`, `classify_flip_quiet`, `classify_flip_quiet_ranges`, `classify_spec_flip_quiet`, and `LiveTree::classify_list_flip_quiet` (`Reconciler/list_flip.mbt`) for visible-span FLIP preservation across offscreen mutations.
