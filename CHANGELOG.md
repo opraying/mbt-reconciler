@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.8] - 2026-12-12
+
+_Milestone m1: pin-update._
+
 ## [0.1.7] - 2026-12-12
 
 _Changes since `860400e9ada49d24a056d2564e8fb306852ce428`_
@@ -55,4 +59,5 @@ All notable changes to this project are documented here. The format is based on 
 ## 0.1.4
 
 - Version currently recorded in `moon.mod`. Earlier changes are in the git history.
+
 
