@@ -8,3 +8,4 @@ tests/
 examples/
 bench/
 .DS_Store
+/scratchpad/

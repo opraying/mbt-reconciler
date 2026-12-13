@@ -7,3 +7,4 @@ vendor/
 .direnv/
 .DS_Store
 *.log
+scratchpad/
