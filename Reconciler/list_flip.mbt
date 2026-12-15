@@ -4,6 +4,7 @@
 
 ///|
 /// Classification of how a keyed list update affects active FLIP animations.
+#unsafe_cycle_free
 #derive(Eq, Debug)
 pub(all) enum FlipQuietKind {
   QuietReset
@@ -26,66 +27,69 @@ pub fn[K : Eq + Hash] classify_flip_quiet(
   showing : ArrayView[K],
   mutated_keys~ : ArrayView[K] = [],
 ) -> FlipQuietKind {
-  let span_keys : Map[K, Bool] = Map(
+  let span_state : Map[K, Int32] = Map(
     [],
     capacity=before_showing.length() + showing.length(),
   )
   for k in before_showing {
-    span_keys.set(k, true)
+    span_state.set(k, 0)
   }
   for k in showing {
-    span_keys.set(k, true)
+    span_state.set(k, 0)
   }
-  if span_keys.is_empty() {
+  if span_state.is_empty() {
     return QuietDelta
   }
 
-  let mut has_mutated = false
-  let mutated_set : Map[K, Bool] = if mutated_keys.is_empty() {
-    Map([])
-  } else {
-    has_mutated = true
-    let m : Map[K, Bool] = Map([], capacity=mutated_keys.length())
-    for k in mutated_keys {
-      if span_keys.contains(k) {
-        return QuietReset
-      }
-      m.set(k, true)
+  for k in mutated_keys {
+    if span_state.contains(k) {
+      return QuietReset
     }
-    m
   }
 
-  let found_before : Map[K, Bool] = Map([], capacity=span_keys.length())
+  let mut seen_before = 0
   let mut before_lo = -1
   let mut before_hi = -1
   for i in 0..<before_keys.length() {
     let k = before_keys[i]
-    if span_keys.contains(k) {
-      found_before.set(k, true)
-      if before_lo < 0 {
-        before_lo = i
+    match span_state.get(k) {
+      Some(st) => {
+        if st == 0 {
+          span_state.set(k, 1)
+          seen_before += 1
+        }
+        if before_lo < 0 {
+          before_lo = i
+        }
+        before_hi = i
       }
-      before_hi = i
+      None => ()
     }
   }
-  if found_before.length() != span_keys.length() || before_lo < 0 {
+  if seen_before != span_state.length() || before_lo < 0 {
     return QuietReset
   }
 
-  let found_after : Map[K, Bool] = Map([], capacity=span_keys.length())
+  let mut seen_after = 0
   let mut after_lo = -1
   let mut after_hi = -1
   for i in 0..<after_keys.length() {
     let k = after_keys[i]
-    if span_keys.contains(k) {
-      found_after.set(k, true)
-      if after_lo < 0 {
-        after_lo = i
+    match span_state.get(k) {
+      Some(st) => {
+        if st == 1 {
+          span_state.set(k, 2)
+          seen_after += 1
+        }
+        if after_lo < 0 {
+          after_lo = i
+        }
+        after_hi = i
       }
-      after_hi = i
+      None => ()
     }
   }
-  if found_after.length() != span_keys.length() || after_lo < 0 {
+  if seen_after != span_state.length() || after_lo < 0 {
     return QuietReset
   }
 
@@ -94,19 +98,32 @@ pub fn[K : Eq + Hash] classify_flip_quiet(
   if before_len != after_len {
     return QuietReset
   }
+  let mut mutated_set : Map[K, Bool]? = None
+  let check_gaps = !mutated_keys.is_empty() && before_len > span_state.length()
+  if check_gaps && mutated_keys.length() > 8 {
+    let m : Map[K, Bool] = Map([], capacity=mutated_keys.length())
+    for k in mutated_keys {
+      m.set(k, true)
+    }
+    mutated_set = Some(m)
+  }
   for i in 0..<before_len {
     let bk = before_keys[before_lo + i]
     if bk != after_keys[after_lo + i] {
       return QuietReset
     }
-    if has_mutated && mutated_set.contains(bk) {
-      return QuietReset
+    if check_gaps {
+      match mutated_set {
+        Some(m) => if m.contains(bk) { return QuietReset }
+        None => if mutated_keys.contains(bk) { return QuietReset }
+      }
     }
   }
   QuietDelta
 }
 
 ///|
+#inline
 fn[K] slice_keys_range(
   keys : ArrayView[K],
   start : Int32,
@@ -179,55 +196,69 @@ pub fn[Node, Kind : Eq, Prop : Eq, Ev] classify_spec_flip_quiet(
   showing : ArrayView[String],
   check_content~ : Bool = false,
 ) -> FlipQuietKind {
-  let span_keys : Map[String, Bool] = Map(
+  let span_state : Map[String, Int32] = Map(
     [],
     capacity=before_showing.length() + showing.length(),
   )
   for k in before_showing {
-    span_keys.set(k, true)
+    span_state.set(k, 0)
   }
   for k in showing {
-    span_keys.set(k, true)
+    span_state.set(k, 0)
   }
-  if span_keys.is_empty() {
+  if span_state.is_empty() {
     return QuietDelta
   }
 
-  let found_before : Map[String, Bool] = Map([], capacity=span_keys.length())
+  let mut seen_before = 0
   let mut before_lo = -1
   let mut before_hi = -1
   for i in 0..<before_specs.length() {
     match before_specs[i].key {
-      Some(k) if span_keys.contains(k) => {
-        found_before.set(k, true)
-        if before_lo < 0 {
-          before_lo = i
+      Some(k) =>
+        match span_state.get(k) {
+          Some(st) => {
+            if st == 0 {
+              span_state.set(k, 1)
+              seen_before += 1
+            }
+            if before_lo < 0 {
+              before_lo = i
+            }
+            before_hi = i
+          }
+          None => ()
         }
-        before_hi = i
-      }
       _ => ()
     }
   }
-  if found_before.length() != span_keys.length() || before_lo < 0 {
+  if seen_before != span_state.length() || before_lo < 0 {
     return QuietReset
   }
 
-  let found_after : Map[String, Bool] = Map([], capacity=span_keys.length())
+  let mut seen_after = 0
   let mut after_lo = -1
   let mut after_hi = -1
   for i in 0..<after_specs.length() {
     match after_specs[i].key {
-      Some(k) if span_keys.contains(k) => {
-        found_after.set(k, true)
-        if after_lo < 0 {
-          after_lo = i
+      Some(k) =>
+        match span_state.get(k) {
+          Some(st) => {
+            if st == 1 {
+              span_state.set(k, 2)
+              seen_after += 1
+            }
+            if after_lo < 0 {
+              after_lo = i
+            }
+            after_hi = i
+          }
+          None => ()
         }
-        after_hi = i
-      }
       _ => ()
     }
   }
-  if found_after.length() != span_keys.length() || after_lo < 0 {
+  if seen_after != span_state.length() || after_lo < 0 {
     return QuietReset
   }
 
@@ -284,56 +315,70 @@ pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::classify_list_flip_quiet(
   guard lookup_live_by_host(self, container) is Some(parent_live) else {
     return QuietReset
   }
-  let span_keys : Map[String, Bool] = Map(
+  let span_state : Map[String, Int32] = Map(
     [],
     capacity=before_showing.length() + showing.length(),
   )
   for k in before_showing {
-    span_keys.set(k, true)
+    span_state.set(k, 0)
   }
   for k in showing {
-    span_keys.set(k, true)
+    span_state.set(k, 0)
   }
-  if span_keys.is_empty() {
+  if span_state.is_empty() {
     return QuietDelta
   }
 
   let old_children = parent_live.children
-  let found_before : Map[String, Bool] = Map([], capacity=span_keys.length())
+  let mut seen_before = 0
   let mut before_lo = -1
   let mut before_hi = -1
   for i in 0..<old_children.length() {
     match old_children[i].key {
-      Some(k) if span_keys.contains(k) => {
-        found_before.set(k, true)
-        if before_lo < 0 {
-          before_lo = i
+      Some(k) =>
+        match span_state.get(k) {
+          Some(st) => {
+            if st == 0 {
+              span_state.set(k, 1)
+              seen_before += 1
+            }
+            if before_lo < 0 {
+              before_lo = i
+            }
+            before_hi = i
+          }
+          None => ()
         }
-        before_hi = i
-      }
       _ => ()
     }
   }
-  if found_before.length() != span_keys.length() || before_lo < 0 {
+  if seen_before != span_state.length() || before_lo < 0 {
     return QuietReset
   }
 
-  let found_after : Map[String, Bool] = Map([], capacity=span_keys.length())
+  let mut seen_after = 0
   let mut after_lo = -1
   let mut after_hi = -1
   for i in 0..<next_children.length() {
     match next_children[i].key {
-      Some(k) if span_keys.contains(k) => {
-        found_after.set(k, true)
-        if after_lo < 0 {
-          after_lo = i
+      Some(k) =>
+        match span_state.get(k) {
+          Some(st) => {
+            if st == 1 {
+              span_state.set(k, 2)
+              seen_after += 1
+            }
+            if after_lo < 0 {
+              after_lo = i
+            }
+            after_hi = i
+          }
+          None => ()
         }
-        after_hi = i
-      }
       _ => ()
     }
   }
-  if found_after.length() != span_keys.length() || after_lo < 0 {
+  if seen_after != span_state.length() || after_lo < 0 {
     return QuietReset
   }
 
@@ -359,6 +404,7 @@ pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::classify_list_flip_quiet(
 /// Return `true` when the latest `reconcile` or `flush_patches` produced zero
 /// host mutations and zero pending reactive patches remain, allowing hosts to
 /// skip redundant redraw and present calls.
+#inline
 pub fn[Node, Kind, Prop, Ev] LiveTree::is_quiet_frame(
   self : LiveTree[Node, Kind, Prop, Ev],
 ) -> Bool {
@@ -368,6 +414,7 @@ pub fn[Node, Kind, Prop, Ev] LiveTree::is_quiet_frame(
 ///|
 /// Return the number of host mutations executed during the latest `reconcile`
 /// or `flush_patches`.
+#inline
 pub fn[Node, Kind, Prop, Ev] LiveTree::last_mutation_count(
   self : LiveTree[Node, Kind, Prop, Ev],
 ) -> Int32 {
@@ -388,6 +435,7 @@ pub fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] LiveTree::reconcile_quiet(
 ///|
 /// Pure helper returning `true` when a frame produced zero reconciler mutations
 /// and zero pending patches.
+#inline
 pub fn is_quiet_frame(
   reconcile_mutations~ : Int32 = 0,
   pending_patches~ : Int32 = 0,

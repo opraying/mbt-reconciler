@@ -20,6 +20,8 @@ pub fn RowPosition::count(self : RowPosition) -> Int32 {
 
 ///|
 /// Structural and reactive diagnostics snapshot returned by `LiveTree::stats`.
+#valtype
+#unsafe_cycle_free
 #derive(Eq, Debug)
 pub(all) struct TreeStats {
   total_live_nodes : Int32
@@ -77,10 +79,26 @@ pub fn[Node, Kind, Prop, Ev] SpecNode::make(
     portal_target,
     tab_index,
     on_mount,
-    props: props.to_owned(),
-    dyn_props: dyn_props.to_owned(),
-    events: events.to_owned(),
-    children: children.to_owned(),
+    props: if props.is_empty() {
+      []
+    } else {
+      props.to_owned()
+    },
+    dyn_props: if dyn_props.is_empty() {
+      []
+    } else {
+      dyn_props.to_owned()
+    },
+    events: if events.is_empty() {
+      []
+    } else {
+      events.to_owned()
+    },
+    children: if children.is_empty() {
+      []
+    } else {
+      children.to_owned()
+    },
   }
 }
 

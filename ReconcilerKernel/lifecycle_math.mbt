@@ -4,6 +4,7 @@
 /// Lifecycle states: `0 = Mounted`, `1 = Parked` (`keep_alive` offscreen),
 /// `2 = Disposed`. Events: `0 = Park`, `1 = Revive`, `2 = Unmount`,
 /// `3 = Evict` (destroy a parked subtree).
+#inline
 pub fn lifecycle_next(
   state : Int32,
   event : Int32,

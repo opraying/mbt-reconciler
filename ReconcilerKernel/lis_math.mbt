@@ -4,6 +4,8 @@
 /// Move plan for a keyed middle window: of `matched` surviving children,
 /// `stay` are marked in-place by the LIS mask and the remaining `moves`
 /// must be physically re-inserted before their anchor.
+#valtype
+#unsafe_cycle_free
 #derive(Eq, Debug)
 pub(all) struct MovePlan {
   moves : Int32
@@ -13,6 +15,7 @@ pub(all) struct MovePlan {
 ///|
 /// Build the `MovePlan` for `matched` surviving children with `stay`
 /// LIS-marked in place.
+#inline
 pub fn move_plan(
   matched : Int32,
   stay : Int32,

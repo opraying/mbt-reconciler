@@ -1850,3 +1850,49 @@ test "Fix 9: O(1) dyn patch coalescing and steady-state reconcile/props/events f
   tree.dispose()
   assert_eq(mock.live_node_count(), 0)
 }
+
+///|
+test "LiveTree sparse node_id fallback handles negative and huge IDs cleanly" {
+  let seq_ids : Array[Int32] = [-5, 1_000_000, 42]
+  let cursor = Ref(0)
+  let log : Array[String] = []
+  let destroyed : Array[Int32] = []
+  let host : @Reconciler.ReconcilerHost[Int32, String, String, String] = @Reconciler.ReconcilerHost::make(
+    create=fn(_) {
+      let id = seq_ids[cursor.val]
+      cursor.val += 1
+      id
+    },
+    insert_before=fn(_, _, _) { () },
+    remove=fn(_, _) { () },
+    destroy=fn(n) { destroyed.push(n) },
+    set_prop=fn(_, _, _) { () },
+    remove_prop=fn(_, _) { () },
+    node_id=fn(n) { n },
+  )
+  let tree = @Reconciler.LiveTree::mount(
+    0,
+    host,
+    @Reconciler.SpecNode::make(
+      "root",
+      events=[("tap", fn(ev : String) { log.push("root:" + ev) })],
+      children=[
+        @Reconciler.SpecNode::make("item", key="a", events=[
+          ("tap", fn(ev : String) { log.push("a:" + ev) }),
+        ]),
+        @Reconciler.SpecNode::make("item", key="b", events=[
+          ("tap", fn(ev : String) { log.push("b:" + ev) }),
+        ]),
+      ],
+    ),
+  )
+  assert_true(tree.dispatch_event(1_000_000, "tap", "hi"))
+  assert_true(tree.dispatch_event(42, "tap", "yo"))
+  assert_true(tree.dispatch_event(-5, "tap", "ok"))
+  assert_eq(log, ["a:hi", "b:yo", "root:ok"])
+  assert_eq(tree.row_position(1_000_000).unwrap().index(), 0)
+  assert_eq(tree.row_position(42).unwrap().index(), 1)
+  tree.dispose()
+  assert_false(tree.dispatch_event(1_000_000, "tap", "after"))
+  assert_eq(destroyed.length(), 3)
+}
