@@ -10,3 +10,5 @@ bench/
 .DS_Store
 /scratchpad/
 /AGENTS.public.md
+/.github/
+/lefthook.yml
