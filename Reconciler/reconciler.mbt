@@ -2186,6 +2186,17 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] patch_kept_run_inplace_at(
 }
 
 ///|
+/// Whether `next` may stand for `old` where the two lists agree. A key says so;
+/// without one the kind has to: a button added after a text field must not
+/// take the field's place, which would end the edit in it.
+fn[Node, Kind : Eq, Prop, Ev] same_child(
+  old : LiveNode[Node, Kind, Prop, Ev],
+  next : SpecNode[Node, Kind, Prop, Ev],
+) -> Bool {
+  old.key == next.key && (old.key is Some(_) || old.kind == next.kind)
+}
+
+///|
 fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   tree : LiveTree[Node, Kind, Prop, Ev],
   parent_host : Node,
@@ -2240,7 +2251,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
   let mut tail_done = false
   while old_start < old_end && new_start < new_end && (!head_done || !tail_done) {
     if check_head && !head_done {
-      if old_children[old_start].key == next_specs[new_start].key {
+      if same_child(old_children[old_start], next_specs[new_start]) {
         old_start += 1
         new_start += 1
       } else {
@@ -2278,7 +2289,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
           let off = @ReconcilerKernel.realign_tail_offset(old_end, new_end)
           let mut oi = old_end
           while oi > oi_lo &&
-                old_children[oi - 1].key == next_specs[oi - 1 + off].key {
+                same_child(old_children[oi - 1], next_specs[oi - 1 + off]) {
             oi -= 1
           }
           if oi < old_end && oi - oi_lo < limit && oi + off < new_end {
@@ -2289,15 +2300,18 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
         }
       }
     } else if !tail_done {
-      let tail_old_key = old_children[old_end - 1].key
-      let tail_new_key = next_specs[new_end - 1].key
-      let dup_conflict = match tail_old_key {
-        Some(_) => old_children[old_start].key == tail_old_key
+      let tail = old_children[old_end - 1]
+      let dup_conflict = match tail.key {
+        Some(_) => old_children[old_start].key == tail.key
         None => false
       }
-      if !dup_conflict && tail_old_key == tail_new_key {
-        old_end -= 1
-        new_end -= 1
+      if !dup_conflict && same_child(tail, next_specs[new_end - 1]) {
+        // Children without keys go by their place from the front, so one added
+        // at the end is the new one. Only what the front leaves is matched here.
+        if tail.key is Some(_) || head_done {
+          old_end -= 1
+          new_end -= 1
+        }
       } else {
         tail_done = true
       }
@@ -2572,10 +2586,15 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] reconcile_children(
               ) {
           unkeyed_cursor += 1
         }
-        if unkeyed_cursor < mid_old_len {
-          used_old[unkeyed_cursor] = true
-          matched_old_idx[lj] = old_start + unkeyed_cursor
-          unkeyed_cursor += 1
+        // The next one of its kind: what was between them has gone.
+        let mut li = unkeyed_cursor
+        while li < mid_old_len &&
+              (used_old[li] || !same_child(old_children[old_start + li], spec)) {
+          li += 1
+        }
+        if li < mid_old_len {
+          used_old[li] = true
+          matched_old_idx[lj] = old_start + li
         }
       }
     }

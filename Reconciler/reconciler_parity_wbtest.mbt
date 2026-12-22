@@ -1770,7 +1770,16 @@ fn[Node, Kind, Prop, Ev] ref_sync_row_positions(
 }
 
 ///|
-fn[Node, Kind, Prop, Ev] ref_suffix_keys_match(
+/// 0.1.3 compared keys only; without keys the kind decides since then.
+fn[Node, Kind : Eq, Prop, Ev] ref_same_child(
+  old : RefLiveNode[Node, Kind, Prop, Ev],
+  next : SpecNode[Node, Kind, Prop, Ev],
+) -> Bool {
+  old.key == next.key && (old.key is Some(_) || old.kind == next.kind)
+}
+
+///|
+fn[Node, Kind : Eq, Prop, Ev] ref_suffix_keys_match(
   old_children : Array[RefLiveNode[Node, Kind, Prop, Ev]],
   next_specs : ArrayView[SpecNode[Node, Kind, Prop, Ev]],
   oi_start : Int32,
@@ -1780,7 +1789,7 @@ fn[Node, Kind, Prop, Ev] ref_suffix_keys_match(
   let mut oi = oi_start
   let mut ni = ni_start
   while oi < old_end {
-    if old_children[oi].key != next_specs[ni].key {
+    if !ref_same_child(old_children[oi], next_specs[ni]) {
       return false
     }
     oi += 1
@@ -1844,7 +1853,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_reconcile_children(
   let mut tail_done = false
   while old_start < old_end && new_start < new_end && (!head_done || !tail_done) {
     if check_head && !head_done {
-      if old_children[old_start].key == next_specs[new_start].key {
+      if ref_same_child(old_children[old_start], next_specs[new_start]) {
         old_start += 1
         new_start += 1
       } else {
@@ -1866,7 +1875,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_reconcile_children(
               let ni = new_start + a + delta
               if oi < old_end &&
                 ni < new_end &&
-                old_children[oi].key == next_specs[ni].key &&
+                ref_same_child(old_children[oi], next_specs[ni]) &&
                 ref_suffix_keys_match(
                   old_children,
                   next_specs,
@@ -1892,7 +1901,7 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_reconcile_children(
               let ni = new_start + a
               if oi < old_end &&
                 ni < new_end &&
-                old_children[oi].key == next_specs[ni].key &&
+                ref_same_child(old_children[oi], next_specs[ni]) &&
                 ref_suffix_keys_match(
                   old_children,
                   next_specs,
@@ -1911,14 +1920,16 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_reconcile_children(
       }
     } else if !tail_done {
       let tail_old_key = old_children[old_end - 1].key
-      let tail_new_key = next_specs[new_end - 1].key
       let dup_conflict = match tail_old_key {
         Some(_) => old_children[old_start].key == tail_old_key
         None => false
       }
-      if !dup_conflict && tail_old_key == tail_new_key {
-        old_end -= 1
-        new_end -= 1
+      if !dup_conflict &&
+        ref_same_child(old_children[old_end - 1], next_specs[new_end - 1]) {
+        if tail_old_key is Some(_) || head_done {
+          old_end -= 1
+          new_end -= 1
+        }
       } else {
         tail_done = true
       }
@@ -2196,10 +2207,17 @@ fn[Node : Eq, Kind : Eq, Prop : Eq, Ev] ref_reconcile_children(
               ) {
           unkeyed_cursor += 1
         }
-        if unkeyed_cursor < mid_old_len {
-          used_old[unkeyed_cursor] = true
-          matched_old_idx[lj] = old_start + unkeyed_cursor
-          unkeyed_cursor += 1
+        let mut li = unkeyed_cursor
+        while li < mid_old_len &&
+              (
+                used_old[li] ||
+                !ref_same_child(old_children[old_start + li], spec)
+              ) {
+          li += 1
+        }
+        if li < mid_old_len {
+          used_old[li] = true
+          matched_old_idx[lj] = old_start + li
         }
       }
     }
@@ -2968,7 +2986,7 @@ fn p_scenario(
 }
 
 ///|
-test "parity: randomized reconcile scenarios match the 0.1.3 reconciler" {
+test "parity: randomized reconcile scenarios match the 0.1.3 reconciler with kinds" {
   for seed in 1U..<41U {
     p_scenario(seed * 7919U, 120, true, true, false)
     p_scenario(seed * 104729U, 120, true, false, false)
