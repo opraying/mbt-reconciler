@@ -2374,6 +2374,8 @@ fn PRng::chance(self : PRng, pct : Int32) -> Bool {
 priv struct PLog {
   ops : Array[String]
   mut next_id : Int32
+  // With `auto_flush`: the props the host has, by node and name.
+  mut shown : Map[String, String]?
 }
 
 ///|
@@ -2461,7 +2463,7 @@ fn p_side(
   with_ids : Bool,
   with_retire : Bool,
 ) -> (PSide, ReconcilerHost[Int32, Int32, String, Int32]) {
-  let log = { ops: [], next_id: 1, }
+  let log = { ops: [], next_id: 1, shown: None, }
   let graph = @Reactive.Graph::new()
   let sigs = Array::makei(6, fn(i) { graph.signal(i) })
   let side = { log, graph, sigs, cache: Map([]), clicks: Ref(0), }
@@ -2819,6 +2821,33 @@ fn p_join(ops : ArrayView[String]) -> String {
 }
 
 ///|
+/// The reference commits every reactive prop by itself. One change is one commit
+/// now, and a prop written twice on the way is written once. So with
+/// `auto_flush` what is compared is what the host is left with: the operations on
+/// nodes in their order, and the props.
+fn p_settled(log : PLog) -> Array[String] {
+  guard log.shown is Some(shown) else { return log.ops }
+  let out : Array[String] = []
+  for op in log.ops {
+    if op is ("begin" | "end") {
+      continue
+    }
+    match op.split(" ").to_array() {
+      ["set", node, prop] =>
+        if prop.find("=") is Some(at) {
+          shown["\{node} \{prop[:at]}"] = prop[at + 1:].to_owned()
+        }
+      ["unset", node, prop] => shown.remove("\{node} \{prop}")
+      _ => out.push(op)
+    }
+  }
+  let props = shown.iter().map(fn(e) { "\{e.0}=\{e.1}" }).collect()
+  props.sort()
+  out.append(props)
+  out
+}
+
+///|
 fn p_check(
   step : String,
   a : LiveTree[Int32, Int32, String, Int32],
@@ -2826,14 +2855,16 @@ fn p_check(
   b : RefLiveTree[Int32, Int32, String, Int32],
   sb : PSide,
 ) -> Unit raise {
-  if sa.log.ops != sb.log.ops {
-    let n = sa.log.ops.length().min(sb.log.ops.length())
+  let ops_a = p_settled(sa.log)
+  let ops_b = p_settled(sb.log)
+  if ops_a != ops_b {
+    let n = ops_a.length().min(ops_b.length())
     let mut i = 0
-    while i < n && sa.log.ops[i] == sb.log.ops[i] {
+    while i < n && ops_a[i] == ops_b[i] {
       i += 1
     }
     fail(
-      "\{step}: host ops diverge at #\{i}:\nnew: \{p_join(sa.log.ops[i:])}\nref: \{p_join(sb.log.ops[i:])}",
+      "\{step}: host ops diverge at #\{i}:\nnew: \{p_join(ops_a[i:])}\nref: \{p_join(ops_b[i:])}",
     )
   }
   sa.log.ops.clear()
@@ -2862,6 +2893,10 @@ fn p_scenario(
   let gen = { rng: { s: seed, }, next_desc: 0, next_key: 0, retired_keys: [], }
   let (sa, ha) = p_side(with_ids, with_retire)
   let (sb, hb) = p_side(with_ids, with_retire)
+  if auto_flush {
+    sa.log.shown = Some(Map([]))
+    sb.log.shown = Some(Map([]))
+  }
   let mut rows : Array[PDesc] = []
   for _ in 0..<(5 + gen.rng.next(20)) {
     rows.push(gen.row(0))

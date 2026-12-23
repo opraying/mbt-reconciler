@@ -1100,6 +1100,9 @@ test "auto_flush dyn_props and controlled echo-back wrap mutations in begin_comm
         ("text", fn() { Some(label_sig.get()) }),
       ]),
       @Reconciler.SpecNode::make("input", key="inp", props=[("value", "locked")]),
+      @Reconciler.SpecNode::make("text", key="twin", dyn_props=[
+        ("text", fn() { Some(label_sig.get() + "!") }),
+      ]),
     ]),
     graph=g,
     auto_flush=true,
@@ -1109,9 +1112,10 @@ test "auto_flush dyn_props and controlled echo-back wrap mutations in begin_comm
   mock.reset_counters()
 
   // Reactive dyn_props update under auto_flush=true runs inside begin_commit..end_commit.
+  // All that one change touches is one commit.
   ignore(label_sig.set("updated"))
   assert_eq(mock.commits(), 1)
-  assert_eq(mock.prop_writes(), 1)
+  assert_eq(mock.prop_writes(), 2)
 
   // Controlled-widget echo-back also runs inside begin_commit..end_commit.
   mock.reset_counters()

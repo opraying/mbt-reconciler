@@ -173,7 +173,6 @@ pub struct LiveTree[Node, Kind, Prop, Ev] {
   priv root_container : Node
   priv host : ReconcilerHost[Node, Kind, Prop, Ev]
   priv graph : @Reactive.Graph
-  priv auto_flush : Bool
   priv mut in_commit : Bool
   priv mut pending_patches : PendingPatchBuf[Node, Kind, Prop, Ev]
   priv mut pending_scratch : PendingPatchBuf[Node, Kind, Prop, Ev]
@@ -183,6 +182,8 @@ pub struct LiveTree[Node, Kind, Prop, Ev] {
   priv mut root_live : LiveNode[Node, Kind, Prop, Ev]?
   priv mut focused : Node?
   priv mut disposed : Bool
+  // With `auto_flush`: stop flushing after each round of the graph.
+  priv mut stop_flush : () -> Unit
   // Second result of the latest `patch_node` call: `true` when it already
   // placed the node (remount / materialize / elide). Kept here instead of a
   // returned tuple so patching a node allocates nothing.
@@ -192,7 +193,9 @@ pub struct LiveTree[Node, Kind, Prop, Ev] {
 
 ///|
 /// Mount a new `LiveTree` into `root_container` with the initial `spec`.
-/// Set `auto_flush=false` to coalesce reactive `dyn_props` updates into `flush_patches()` per display frame.
+/// With `auto_flush` the reactive `dyn_props` that one change (or batch) touches are
+/// written in one commit, at once. Set `auto_flush=false` to coalesce them into
+/// `flush_patches()` per display frame.
 pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(
   root_container : Node,
   host : ReconcilerHost[Node, Kind, Prop, Ev],
@@ -205,7 +208,6 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(
     root_container,
     host,
     graph: g,
-    auto_flush,
     in_commit: false,
     pending_patches: PendingPatchBuf::new(),
     pending_scratch: PendingPatchBuf::new(),
@@ -215,8 +217,16 @@ pub fn[Node : Eq, Kind, Prop : Eq, Ev] LiveTree::mount(
     root_live: None,
     focused: None,
     disposed: false,
+    stop_flush: () => (),
     patch_positioned: false,
     frame_mutations: 0,
+  }
+  if auto_flush {
+    tree.stop_flush = g.on_schedule(() => {
+      if tree.has_pending_patches() {
+        ignore(tree.flush_patches())
+      }
+    })
   }
   tree.in_commit = true
   defer {
@@ -563,6 +573,7 @@ pub fn[Node : Eq, Kind, Prop, Ev] LiveTree::dispose(
     return
   }
   self.disposed = true
+  (self.stop_flush)()
   for live in self.pending_patches.lives {
     clear_pending_slots(live)
   }
@@ -1252,14 +1263,6 @@ fn[Node, Kind, Prop : Eq, Ev] bind_dyn_props(
           }
           let next_val = compute()
           if tree.in_commit {
-            ignore(apply_single_dyn_patch(tree, live, hnode, key, next_val))
-          } else if tree.auto_flush {
-            tree.in_commit = true
-            defer {
-              tree.in_commit = false
-            }
-            (tree.host.begin_commit)()
-            defer (tree.host.end_commit)()
             ignore(apply_single_dyn_patch(tree, live, hnode, key, next_val))
           } else {
             enqueue_dyn_patch(tree, live, hnode, key, slot, next_val)
